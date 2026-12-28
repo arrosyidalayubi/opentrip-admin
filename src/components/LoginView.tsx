@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type SubmitEvent } from 'react';
 import { AlertCircle, Mountain } from 'lucide-react';
-import { API_BASE_URL, ApiError, apiRequest, setStoredToken } from '../lib/api';
+import { ApiError, apiRequest, setStoredToken } from '../lib/api';
 import type { LoginResponse, User } from '../types';
 
 interface LoginViewProps {
@@ -13,7 +13,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
     setLoading(true);
@@ -80,7 +80,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
-              placeholder="admin@opentrip.local"
+              placeholder="@email.com"
             />
           </div>
 
@@ -110,7 +110,6 @@ export function LoginView({ onSuccess }: LoginViewProps) {
         </form>
 
         <p className="mt-6 truncate border-t border-slate-100 pt-4 text-center text-xs text-slate-400">
-          API: {API_BASE_URL}
         </p>
       </div>
     </div>
