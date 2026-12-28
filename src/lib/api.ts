@@ -49,10 +49,15 @@ export class ApiError extends Error {
 }
 
 export function getStoredToken(): string | null {
-  return sessionStorage.getItem(TOKEN_KEY);
+  const value = sessionStorage.getItem(TOKEN_KEY);
+  if (!value || value === 'undefined' || value === 'null') return null;
+  return value;
 }
 
 export function setStoredToken(token: string): void {
+  if (!token || token === 'undefined' || token === 'null') {
+    throw new Error('Token login tidak ditemukan di respons API.');
+  }
   sessionStorage.setItem(TOKEN_KEY, token);
 }
 
