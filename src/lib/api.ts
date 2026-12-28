@@ -1,10 +1,13 @@
 const TOKEN_KEY = 'opentrip_admin_token';
 
-const RAW_BASE_URL =
-  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() ||
-  'https://opentrip.arrosyid.my.id/api/v1';
+const DEFAULT_API_BASE_URL = 'https://opentrip.arrosyid.my.id/api/v1';
 
-export const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, '');
+const rawEnv = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
+const cleaned = (rawEnv || DEFAULT_API_BASE_URL).replace(/\/+$/, '');
+
+export const API_BASE_URL = cleaned.endsWith('/api/v1')
+  ? cleaned
+  : `${cleaned}/api/v1`;
 
 type ErrorDetails = Record<string, string[] | undefined>;
 
