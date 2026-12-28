@@ -6,19 +6,42 @@ const RAW_BASE_URL =
 
 export const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, '');
 
+type ErrorDetails = Record<string, string[] | undefined>;
+
+interface ApiErrorPayload {
+  code?: string;
+  message?: string;
+  details?: ErrorDetails;
+}
+
+interface ApiEnvelope<T> {
+  success: boolean;
+  data: T;
+  meta?: {
+    server_time?: string;
+    request_id?: string;
+    [key: string]: unknown;
+  };
+  error?: ApiErrorPayload | string | null;
+  details?: ErrorDetails;
+}
+
 export class ApiError extends Error {
   status: number;
-  details?: Record<string, string[] | undefined>;
+  code?: string;
+  details?: ErrorDetails;
 
   constructor(
     message: string,
     status: number,
-    details?: Record<string, string[] | undefined>
+    details?: ErrorDetails,
+    code?: string
   ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.details = details;
+    this.code = code;
   }
 }
 
@@ -32,6 +55,39 @@ export function setStoredToken(token: string): void {
 
 export function clearStoredToken(): void {
   sessionStorage.removeItem(TOKEN_KEY);
+}
+
+function parseError(
+  payload: unknown,
+  status: number
+): { message: string; code?: string; details?: ErrorDetails } {
+  if (payload && typeof payload === 'object') {
+    const obj = payload as ApiEnvelope<unknown> & { message?: unknown };
+    const topDetails = obj.details;
+
+    if (typeof obj.error === 'string' && obj.error.trim()) {
+      return { message: obj.error, details: topDetails };
+    }
+
+    if (obj.error && typeof obj.error === 'object') {
+      const errObj = obj.error;
+      const message =
+        typeof errObj.message === 'string' && errObj.message.trim()
+          ? errObj.message
+          : `Permintaan gagal (${status})`;
+      return {
+        message,
+        code: typeof errObj.code === 'string' ? errObj.code : undefined,
+        details: errObj.details ?? topDetails,
+      };
+    }
+
+    if (typeof obj.message === 'string' && obj.message.trim()) {
+      return { message: obj.message, details: topDetails };
+    }
+  }
+
+  return { message: `Permintaan gagal (${status})` };
 }
 
 export async function apiRequest<T>(
@@ -53,13 +109,25 @@ export async function apiRequest<T>(
     headers,
   });
 
-  const payload = (await res.json().catch(() => null)) as
-    | { error?: string; details?: Record<string, string[] | undefined> }
-    | null;
+  const payload = (await res.json().catch(() => null)) as unknown;
 
   if (!res.ok) {
-    const message = payload?.error || `Permintaan gagal (${res.status})`;
-    throw new ApiError(message, res.status, payload?.details);
+    const { message, code, details } = parseError(payload, res.status);
+    throw new ApiError(message, res.status, details, code);
+  }
+
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    'success' in payload &&
+    'data' in payload
+  ) {
+    const env = payload as ApiEnvelope<T>;
+    if (env.success === false) {
+      const { message, code, details } = parseError(payload, res.status);
+      throw new ApiError(message, res.status, details, code);
+    }
+    return env.data;
   }
 
   return payload as T;

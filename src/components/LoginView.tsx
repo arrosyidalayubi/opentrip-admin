@@ -8,7 +8,7 @@ interface LoginViewProps {
 }
 
 export function LoginView({ onSuccess }: LoginViewProps) {
-  const [email, setEmail] = useState('admin@opentrip.local');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -35,7 +35,12 @@ export function LoginView({ onSuccess }: LoginViewProps) {
       if (err instanceof ApiError) {
         setError(err.message);
       } else {
-        setError('Tidak dapat terhubung ke opentrip-api. Pastikan wrangler dev aktif.');
+        console.error('[LoginView]', err);
+        setError(
+          err instanceof Error
+            ? `Gagal memproses respons API: ${err.message}`
+            : 'Tidak dapat terhubung ke opentrip-api.'
+        );
       }
     } finally {
       setLoading(false);
