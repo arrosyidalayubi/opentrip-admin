@@ -59,6 +59,19 @@ export class ApiError extends Error {
   }
 }
 
+export function formatApiError(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    if (err.details) {
+      const first = Object.entries(err.details)[0];
+      if (first?.[1]?.[0]) {
+        return `${err.message}: ${first[0]} — ${first[1][0]}`;
+      }
+    }
+    return err.message;
+  }
+  return err instanceof Error ? err.message : fallback;
+}
+
 export function getStoredToken(): string | null {
   const value = sessionStorage.getItem(TOKEN_KEY);
   if (!value || value === 'undefined' || value === 'null') return null;
@@ -67,7 +80,7 @@ export function getStoredToken(): string | null {
 
 export function setStoredToken(token: string): void {
   if (!token || token === 'undefined' || token === 'null') {
-    throw new Error('Token akses tidak valid atau kosong.');
+    throw new Error('Sesi akses tidak valid.');
   }
   sessionStorage.setItem(TOKEN_KEY, token);
 }
@@ -191,20 +204,17 @@ export async function apiRequestWithMeta<T>(
   retried = false
 ): Promise<ApiResponseWithMeta<T>> {
   const headers = new Headers(options.headers);
-  if (!(options.body instanceof FormData) && options.body && !headers.has('Content-Type')) {
-  headers.set('Content-Type', 'application/json');}
-  
   const isFormData = options.body instanceof FormData;
-  if (!isFormData && options.body && !headers.has('Content-Type')) {
+
+  if (isFormData) {
+    headers.delete('Content-Type');
+  } else if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const token = getStoredToken();
 
+  const token = getStoredToken();
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
-  }
-  if (options.body && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
   }
 
   const res = await fetch(`${API_BASE_URL}${path}`, {

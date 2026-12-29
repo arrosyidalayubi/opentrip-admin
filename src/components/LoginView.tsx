@@ -1,7 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { AlertCircle, Mountain } from 'lucide-react';
 import {
-  API_BASE_URL,
   ApiError,
   apiRequest,
   setStoredRefreshToken,
@@ -31,7 +30,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
       });
 
       if (res.user.role !== 'admin' && res.user.role !== 'guide') {
-        setError('Akun ini bukan admin atau guide.');
+        setError('Akun ini tidak memiliki akses ke panel pengelola.');
         return;
       }
 
@@ -42,12 +41,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
       if (err instanceof ApiError) {
         setError(err.message);
       } else {
-        console.error('[LoginView]', err);
-        setError(
-          err instanceof Error
-            ? `Gagal terhubung ke API: ${err.message}`
-            : 'Tidak dapat terhubung ke opentrip-api.'
-        );
+        setError('Tidak dapat terhubung ke server. Coba lagi beberapa saat.');
       }
     } finally {
       setLoading(false);
@@ -64,7 +58,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
           <div>
             <h1 className="text-xl font-bold text-slate-900">OpenTrip Admin</h1>
             <p className="text-xs text-slate-500">
-              Panel operasional ekspedisi, jadwal, SOS &amp; audit
+              Masuk untuk mengelola ekspedisi, jadwal, dan operasional
             </p>
           </div>
         </div>
@@ -89,13 +83,13 @@ export function LoginView({ onSuccess }: LoginViewProps) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
-              placeholder="admin@domain.com"
+              placeholder="admin@opentrip.id"
             />
           </div>
 
           <div>
             <label htmlFor="password" className="mb-1.5 block text-sm font-medium text-slate-700">
-              Password
+              Kata Sandi
             </label>
             <input
               id="password"
@@ -105,7 +99,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
-              placeholder="Masukkan password"
+              placeholder="Masukkan kata sandi"
             />
           </div>
 
@@ -114,13 +108,9 @@ export function LoginView({ onSuccess }: LoginViewProps) {
             disabled={loading}
             className="w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {loading ? 'Memproses...' : 'Masuk ke Dashboard'}
+            {loading ? 'Memproses...' : 'Masuk'}
           </button>
         </form>
-
-        <p className="mt-6 truncate border-t border-slate-100 pt-4 text-center text-xs text-slate-400">
-          API: {API_BASE_URL}
-        </p>
       </div>
     </div>
   );

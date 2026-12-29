@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import { ApiError, apiRequest } from '../lib/api';
+import { ApiError, apiRequest, formatApiError } from '../lib/api';
 import { formatIdr } from '../lib/format';
 import type { AdminOverview } from '../types';
 
@@ -11,30 +11,19 @@ interface DashboardViewProps {
 }
 
 const BOOKING_STATUS_META: Record<string, { label: string; style: string }> = {
-  pending_payment: {
-    label: 'Menunggu Pembayaran',
-    style: 'bg-amber-50 text-amber-700',
-  },
-  confirmed: {
-    label: 'Terkonfirmasi',
-    style: 'bg-emerald-50 text-emerald-700',
-  },
-  active: {
-    label: 'Sedang Berjalan',
-    style: 'bg-sky-50 text-sky-700',
-  },
-  completed: {
-    label: 'Selesai',
-    style: 'bg-blue-50 text-blue-700',
-  },
-  cancelled: {
-    label: 'Dibatalkan',
-    style: 'bg-red-50 text-red-700',
-  },
-  expired: {
-    label: 'Kedaluwarsa',
-    style: 'bg-slate-100 text-slate-600',
-  },
+  pending_payment: { label: 'Menunggu Pembayaran', style: 'bg-amber-50 text-amber-700' },
+  confirmed: { label: 'Terkonfirmasi', style: 'bg-emerald-50 text-emerald-700' },
+  active: { label: 'Sedang Berjalan', style: 'bg-sky-50 text-sky-700' },
+  completed: { label: 'Selesai', style: 'bg-blue-50 text-blue-700' },
+  cancelled: { label: 'Dibatalkan', style: 'bg-red-50 text-red-700' },
+  expired: { label: 'Kedaluwarsa', style: 'bg-slate-100 text-slate-600' },
+  refunded: { label: 'Dana Dikembalikan', style: 'bg-purple-50 text-purple-700' },
+};
+
+const ORDER_TYPE_LABEL: Record<string, string> = {
+  booking_initial: 'Booking Trip',
+  gear_addon: 'Sewa Alat Tambahan',
+  reschedule_diff: 'Selisih Reschedule',
 };
 
 export function DashboardView({
@@ -60,7 +49,7 @@ export function DashboardView({
           onUnauthorized();
           return;
         }
-        setError(err instanceof Error ? err.message : 'Gagal memuat ringkasan admin');
+        setError(formatApiError(err, 'Gagal memuat ringkasan'));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -83,24 +72,24 @@ export function DashboardView({
 
   const cards = [
     {
-      label: 'Ekspedisi Published',
+      label: 'Ekspedisi Tayang',
       value: String(overview?.published_expeditions ?? 0),
-      sub: 'Expedition aktif di katalog',
+      sub: 'Aktif di katalog',
     },
     {
       label: 'Jadwal Dibuka',
       value: String(overview?.open_schedules ?? 0),
-      sub: 'Status open & belum melewati deadline',
+      sub: 'Siap menerima pendaftaran',
     },
     {
-      label: 'Reschedule Pending',
+      label: 'Reschedule Menunggu',
       value: String(overview?.pending_reschedule_requests ?? 0),
-      sub: `Total booking tercatat: ${totalBookings}`,
+      sub: `Dari ${totalBookings} total booking`,
     },
     {
-      label: `Omzet Lunas (${overview?.currency ?? 'IDR'})`,
+      label: `Total Omzet (${overview?.currency ?? 'IDR'})`,
       value: formatIdr(overview?.revenue?.gross_paid_idr ?? 0),
-      sub: 'Akumulasi payment_orders berstatus paid',
+      sub: 'Pembayaran berstatus lunas',
     },
   ];
 
@@ -109,9 +98,7 @@ export function DashboardView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-slate-900">Ringkasan</h2>
-          <p className="text-sm text-slate-500">
-            Data live dari <code>/api/v1/admin/overview</code>
-          </p>
+          <p className="text-sm text-slate-500">Pantauan kondisi operasional dan transaksi</p>
         </div>
         <button
           type="button"
@@ -157,7 +144,7 @@ export function DashboardView({
               onClick={onGoBookings}
               className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
             >
-              Operasional &rarr;
+              Lihat Operasional →
             </button>
           </div>
 
@@ -180,7 +167,7 @@ export function DashboardView({
                 {!loading && bookingEntries.length === 0 && (
                   <tr>
                     <td colSpan={2} className="px-5 py-8 text-center text-slate-500">
-                      Belum ada booking di database.
+                      Belum ada data booking.
                     </td>
                   </tr>
                 )}
@@ -198,9 +185,6 @@ export function DashboardView({
                           >
                             {meta.label}
                           </span>
-                          <span className="ml-2 font-mono text-xs text-slate-400">
-                            {status}
-                          </span>
                         </td>
                         <td className="px-5 py-3 text-right font-semibold text-slate-900">
                           {count}
@@ -216,14 +200,14 @@ export function DashboardView({
         <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
           <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
             <h3 className="text-sm font-semibold text-slate-900">
-              Pendapatan per Jenis Order
+              Pendapatan per Jenis Transaksi
             </h3>
             <button
               type="button"
               onClick={onGoAudit}
               className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
             >
-              Audit Log &rarr;
+              Lihat Audit Log →
             </button>
           </div>
 
@@ -231,7 +215,7 @@ export function DashboardView({
             <table className="w-full text-left text-sm">
               <thead className="bg-slate-50 text-xs font-medium text-slate-500 uppercase">
                 <tr>
-                  <th className="px-5 py-3">Jenis Order</th>
+                  <th className="px-5 py-3">Jenis</th>
                   <th className="px-5 py-3 text-right">Transaksi</th>
                   <th className="px-5 py-3 text-right">Total</th>
                 </tr>
@@ -247,15 +231,15 @@ export function DashboardView({
                 {!loading && revenueEntries.length === 0 && (
                   <tr>
                     <td colSpan={3} className="px-5 py-8 text-center text-slate-500">
-                      Belum ada transaksi paid di <code>payment_orders</code>.
+                      Belum ada transaksi lunas.
                     </td>
                   </tr>
                 )}
                 {!loading &&
                   revenueEntries.map(([orderType, info]) => (
                     <tr key={orderType} className="hover:bg-slate-50">
-                      <td className="px-5 py-3 font-mono text-xs font-semibold text-slate-800">
-                        {orderType}
+                      <td className="px-5 py-3 font-medium text-slate-800">
+                        {ORDER_TYPE_LABEL[orderType] ?? orderType}
                       </td>
                       <td className="px-5 py-3 text-right text-slate-700">
                         {info.tx_count}
