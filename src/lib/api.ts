@@ -191,6 +191,10 @@ export async function apiRequestWithMeta<T>(
   retried = false
 ): Promise<ApiResponseWithMeta<T>> {
   const headers = new Headers(options.headers);
+  const isFormData = options.body instanceof FormData;
+  if (!isFormData && options.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
   const token = getStoredToken();
 
   if (token) {

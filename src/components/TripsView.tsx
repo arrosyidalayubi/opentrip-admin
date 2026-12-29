@@ -12,6 +12,7 @@ import {
   Search,
   Wrench,
   X,
+  Upload,
 } from 'lucide-react';
 import { ApiError, apiRequest, apiRequestWithMeta, buildUploadUrl } from '../lib/api';
 import { formatIdr } from '../lib/format';
@@ -158,6 +159,8 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
   const [coverKeyInput, setCoverKeyInput] = useState('');
   const [coverSaving, setCoverSaving] = useState(false);
   const [coverError, setCoverError] = useState<string | null>(null);
+  const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [coverPreviewUrl, setCoverPreviewUrl] = useState<string | null>(null);
 
   // Expeditions
   const [expeditions, setExpeditions] = useState<ExpeditionItem[]>([]);
@@ -342,11 +345,78 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
     }
   }
 
-  function openCoverModal(m: MountainItem) {
-    setEditingMountain(m);
-    setCoverKeyInput(m.cover_r2_key ?? '');
-    setCoverError(null);
+  function closeCoverModal() {
+  if (coverPreviewUrl) {
+    URL.revokeObjectURL(coverPreviewUrl);
   }
+  setEditingMountain(null);
+  setCoverFile(null);
+  setCoverPreviewUrl(null);
+  setCoverError(null);
+}
+
+function openCoverModal(m: MountainItem) {
+  if (coverPreviewUrl) {
+    URL.revokeObjectURL(coverPreviewUrl);
+  }
+  setEditingMountain(m);
+  setCoverKeyInput(m.cover_r2_key ?? '');
+  setCoverFile(null);
+  setCoverPreviewUrl(null);
+  setCoverError(null);
+}
+
+function handleCoverFileChange(file: File | null) {
+  if (coverPreviewUrl) {
+    URL.revokeObjectURL(coverPreviewUrl);
+  }
+  setCoverError(null);
+  if (!file) {
+    setCoverFile(null);
+    setCoverPreviewUrl(null);
+    return;
+  }
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    setCoverFile(null);
+    setCoverPreviewUrl(null);
+    setCoverError('Format file wajib JPG, PNG, atau WebP.');
+    return;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    setCoverFile(null);
+    setCoverPreviewUrl(null);
+    setCoverError('Ukuran file maksimal 5 MB.');
+    return;
+  }
+  setCoverFile(file);
+  setCoverPreviewUrl(URL.createObjectURL(file));
+}
+
+async function handleUploadCoverFile() {
+  if (!editingMountain || !coverFile) return;
+  setCoverSaving(true);
+  setCoverError(null);
+  try {
+    const formData = new FormData();
+    formData.append('file', coverFile);
+    await apiRequest(`/admin/mountains/${encodeURIComponent(editingMountain.id)}/cover/upload`, {
+      method: 'PUT',
+      body: formData,
+    });
+    closeCoverModal();
+    setMountainsLoading(true);
+    setMountainsError(null);
+    setMountainsRefreshKey((k) => k + 1);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      onUnauthorized();
+      return;
+    }
+    setCoverError(formatApiError(err, 'Gagal mengupload cover gunung'));
+  } finally {
+    setCoverSaving(false);
+  }
+}
 
   async function handleSaveCover(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -366,7 +436,7 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
         method: 'PATCH',
         body: JSON.stringify({ cover_r2_key: trimmed || null }),
       });
-      setEditingMountain(null);
+      closeCoverModal();
       setMountainsLoading(true);
       setMountainsError(null);
       setMountainsRefreshKey((k) => k + 1);
@@ -1297,76 +1367,102 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
 
       {/* MODAL: COVER GUNUNG */}
       {editingMountain && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-lg font-bold text-slate-900">
-                Ubah Cover — {editingMountain.name}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditingMountain(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+  <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+    <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+      <div className="mb-4 flex items-center justify-between">
+        <h3 className="text-lg font-bold text-slate-900">
+          Ubah Cover — {editingMountain.name}
+        </h3>
+        <button
+          type="button"
+          onClick={closeCoverModal}
+          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+        >
+          <X className="h-5 w-5" />
+        </button>
+      </div>
 
-            <p className="mb-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-              Format wajib: <code>mountains/covers/&lt;nama&gt;.(jpg|png|webp)</code>. File harus
-              sudah ter-upload di bucket R2 <code>MEDIA</code> (kalau belum, API return{' '}
-              <code>404 FILE_NOT_FOUND</code>). Kosongkan untuk menghapus cover.
-            </p>
-
-            {coverError && (
-              <div className="mb-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{coverError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSaveCover} className="space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  cover_r2_key
-                </label>
-                <input
-                  type="text"
-                  value={coverKeyInput}
-                  onChange={(e) => setCoverKeyInput(e.target.value)}
-                  placeholder="mountains/covers/prau-cover.jpg"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              {isCoverPreviewValid && (
-                <img
-                  src={buildUploadUrl(trimmedCoverPreview) ?? undefined}
-                  alt="Preview cover"
-                  className="h-36 w-full rounded-lg border border-slate-200 object-cover"
-                />
-              )}
-
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingMountain(null)}
-                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={coverSaving}
-                  className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-                >
-                  {coverSaving ? 'Menyimpan...' : 'Simpan'}
-                </button>
-              </div>
-            </form>
-          </div>
+      {coverError && (
+        <div className="mb-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{coverError}</span>
         </div>
       )}
+
+      {/* Upload langsung ke R2 */}
+      <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-700">
+            Upload Gambar Langsung (JPG / PNG / WebP, maks 5 MB)
+          </label>
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            onChange={(e) => handleCoverFileChange(e.target.files?.[0] ?? null)}
+            className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-md file:border-0 file:bg-emerald-600 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-emerald-700"
+          />
+        </div>
+
+        {(coverPreviewUrl || buildUploadUrl(editingMountain.cover_r2_key)) && (
+          <img
+            src={coverPreviewUrl ?? buildUploadUrl(editingMountain.cover_r2_key) ?? undefined}
+            alt="Preview cover"
+            className="h-40 w-full rounded-lg border border-slate-200 bg-white object-cover"
+          />
+        )}
+
+        <button
+          type="button"
+          disabled={!coverFile || coverSaving}
+          onClick={() => void handleUploadCoverFile()}
+          className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+        >
+          <Upload className="h-4 w-4" />
+          {coverSaving ? 'Mengupload...' : 'Upload & Simpan Cover'}
+        </button>
+      </div>
+
+      {/* Fallback manual / hapus cover */}
+      <details className="mt-4 rounded-lg border border-slate-200 p-3">
+        <summary className="cursor-pointer text-xs font-semibold text-slate-600">
+          Opsi lanjutan: isi atau hapus cover_r2_key manual
+        </summary>
+        <form onSubmit={handleSaveCover} className="mt-3 space-y-3">
+          <input
+            type="text"
+            value={coverKeyInput}
+            onChange={(e) => setCoverKeyInput(e.target.value)}
+            placeholder="Kosongkan untuk menghapus cover"
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs outline-none focus:border-emerald-500"
+          />
+          {isCoverPreviewValid && (
+            <img
+              src={buildUploadUrl(trimmedCoverPreview) ?? undefined}
+              alt="Preview R2 key"
+              className="h-28 w-full rounded-lg border border-slate-200 object-cover"
+            />
+          )}
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={closeCoverModal}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Tutup
+            </button>
+            <button
+              type="submit"
+              disabled={coverSaving}
+              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+            >
+              {coverSaving ? 'Menyimpan...' : 'Simpan Key / Hapus'}
+            </button>
+          </div>
+        </form>
+      </details>
+    </div>
+  </div>
+)}
 
       {/* MODAL: TRAIL STATUS */}
       {trailTarget && (
