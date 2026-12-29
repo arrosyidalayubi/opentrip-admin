@@ -30,30 +30,13 @@ export function LoginView({ onSuccess }: LoginViewProps) {
         body: JSON.stringify({ email: email.trim(), password }),
       });
 
-      if (!res || !res.user) {
-        setError('Respons login tidak memuat data pengguna.');
-        return;
-      }
-
       if (res.user.role !== 'admin' && res.user.role !== 'guide') {
         setError('Akun ini bukan admin atau guide.');
         return;
       }
 
-      const accessToken = res.access_token ?? res.token;
-      if (!accessToken || typeof accessToken !== 'string') {
-        console.error('[LoginView] Key respons login:', Object.keys(res));
-        setError(
-          'Respons login tidak memuat access_token atau token. Cek createSessionTokens() di opentrip-api.'
-        );
-        return;
-      }
-
-      setStoredToken(accessToken);
-      if (res.refresh_token) {
-        setStoredRefreshToken(res.refresh_token);
-      }
-
+      setStoredToken(res.access_token);
+      setStoredRefreshToken(res.refresh_token);
       onSuccess(res.user);
     } catch (err) {
       if (err instanceof ApiError) {
@@ -81,7 +64,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
           <div>
             <h1 className="text-xl font-bold text-slate-900">OpenTrip Admin</h1>
             <p className="text-xs text-slate-500">
-              Panel operasional ekspedisi, jadwal &amp; audit
+              Panel operasional ekspedisi, jadwal, SOS &amp; audit
             </p>
           </div>
         </div>

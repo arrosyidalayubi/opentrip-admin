@@ -9,6 +9,8 @@ export const API_BASE_URL = cleaned.endsWith('/api/v1')
   ? cleaned
   : `${cleaned}/api/v1`;
 
+const SKIP_REFRESH_PATHS = new Set(['/auth/login', '/auth/refresh', '/auth/logout']);
+
 export type ErrorDetails = Record<string, string[] | undefined>;
 
 export interface ApiMeta {
@@ -86,6 +88,16 @@ export function clearStoredToken(): void {
   sessionStorage.removeItem(REFRESH_TOKEN_KEY);
 }
 
+export function buildUploadUrl(r2Key: string | null | undefined): string | null {
+  if (!r2Key) return null;
+  const cleanKey = r2Key.replace(/^\/+/, '');
+  const encodedPath = cleanKey
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `${API_BASE_URL}/uploads/files/${encodedPath}`;
+}
+
 function parseError(
   payload: unknown,
   status: number
@@ -119,9 +131,64 @@ function parseError(
   return { message: `Permintaan gagal (${status})` };
 }
 
+let refreshPromise: Promise<boolean> | null = null;
+
+async function tryRefreshTokens(): Promise<boolean> {
+  if (refreshPromise) return refreshPromise;
+
+  const refreshToken = getStoredRefreshToken();
+  if (!refreshToken) return false;
+
+  refreshPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+
+      if (!res.ok) {
+        clearStoredToken();
+        return false;
+      }
+
+      const payload = (await res.json().catch(() => null)) as
+        | ApiEnvelope<{ access_token?: string; refresh_token?: string }>
+        | { access_token?: string; refresh_token?: string }
+        | null;
+
+      const data =
+        payload &&
+        typeof payload === 'object' &&
+        'success' in payload &&
+        'data' in payload
+          ? payload.data
+          : payload;
+
+      if (!data?.access_token || typeof data.access_token !== 'string') {
+        clearStoredToken();
+        return false;
+      }
+
+      setStoredToken(data.access_token);
+      if (typeof data.refresh_token === 'string' && data.refresh_token) {
+        setStoredRefreshToken(data.refresh_token);
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+
+  return refreshPromise;
+}
+
 export async function apiRequestWithMeta<T>(
   path: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  retried = false
 ): Promise<ApiResponseWithMeta<T>> {
   const headers = new Headers(options.headers);
   const token = getStoredToken();
@@ -137,6 +204,19 @@ export async function apiRequestWithMeta<T>(
     ...options,
     headers,
   });
+
+  const pathname = path.split('?')[0];
+  if (
+    res.status === 401 &&
+    !retried &&
+    !SKIP_REFRESH_PATHS.has(pathname) &&
+    getStoredRefreshToken()
+  ) {
+    const refreshed = await tryRefreshTokens();
+    if (refreshed) {
+      return apiRequestWithMeta<T>(path, options, true);
+    }
+  }
 
   if (res.status === 204) {
     return { data: undefined as T };

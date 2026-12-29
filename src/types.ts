@@ -8,6 +8,7 @@ export interface User {
   role: UserRole;
   city: string | null;
   avatar_r2_key?: string | null;
+  avatar_url?: string | null;
   email_verified_at?: string | null;
   created_at?: string;
   updated_at?: string;
@@ -15,26 +16,33 @@ export interface User {
 
 export interface LoginResponse {
   user: User;
-  access_token?: string;
-  refresh_token?: string;
-  token?: string;
-  token_type?: string;
-  expires_in?: number;
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  expires_in: number;
+}
+
+export interface MeStats {
+  upcoming_trips: number;
+  pending_payments: number;
+  completed_trips: number;
+  total_elevation_gain_m: number;
+  unique_mountains: number;
+  bookmarks_count: number;
+  active_sessions_count: number;
+}
+
+export interface LegalAcceptance {
+  doc_type: string;
+  version: string;
+  accepted: boolean;
+  accepted_at: string | null;
 }
 
 export interface MeResponse {
-  user?: User;
-  profile?: User;
-  id?: string;
-  full_name?: string;
-  email?: string;
-  phone_e164?: string | null;
-  role?: UserRole;
-  city?: string | null;
-  avatar_r2_key?: string | null;
-  email_verified_at?: string | null;
-  created_at?: string;
-  updated_at?: string;
+  user: User;
+  stats: MeStats;
+  legal_acceptances: LegalAcceptance[];
 }
 
 export interface RevenueByOrderType {
@@ -63,4 +71,76 @@ export interface AuditLog {
   metadata_json: string | null;
   ip_address: string | null;
   created_at: string;
+}
+
+export interface MountainItem {
+  id: string;
+  slug: string;
+  name: string;
+  province: string | null;
+  region: string | null;
+  elevation_m: number | null;
+  cover_r2_key: string | null;
+}
+
+export interface CreateSchedulePayload {
+  expedition_id: string;
+  start_date: string;
+  end_date: string;
+  briefing_at: string;
+  price_idr: number;
+  quota_total: number;
+  registration_deadline: string;
+  default_gear_stock: number;
+}
+
+export interface CreateScheduleResponse {
+  schedule_id: string;
+  expedition_id: string;
+  start_date: string;
+  end_date: string;
+  quota_total: number;
+  quota_left: number;
+  initialized_gear_count: number;
+  status: string;
+}
+
+export type RescheduleStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface RescheduleRequest {
+  id: string;
+  booking_id: string;
+  from_schedule_id: string;
+  to_schedule_id: string;
+  price_diff_idr: number;
+  status: RescheduleStatus;
+  reason: string | null;
+  created_at: string;
+  booking_code: string;
+  user_name: string;
+  from_start_date: string;
+  to_start_date: string;
+}
+
+export type SosStatus = 'active' | 'acknowledged' | 'cancelled_by_user' | 'resolved';
+
+export interface SosEvent {
+  id: string;
+  booking_id: string | null;
+  user_id: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  altitude_m: number | null;
+  accuracy_m: number | null;
+  battery_pct: number | null;
+  transport_mode: string | null;
+  note: string | null;
+  status: SosStatus;
+  captured_at: string | null;
+  received_at: string;
+  cancelled_at: string | null;
+  hiker_name: string | null;
+  hiker_phone: string | null;
+  booking_code: string | null;
+  expedition_title: string | null;
 }

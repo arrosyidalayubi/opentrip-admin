@@ -17,34 +17,6 @@ import type { MeResponse, User } from './types';
 
 type TabKey = 'dashboard' | 'trips' | 'bookings' | 'audit';
 
-function extractUser(res: MeResponse): User | null {
-  if (res.user && typeof res.user === 'object') {
-    return res.user;
-  }
-  if (res.profile && typeof res.profile === 'object') {
-    return res.profile;
-  }
-  if (
-    typeof res.id === 'string' &&
-    typeof res.email === 'string' &&
-    typeof res.role === 'string'
-  ) {
-    return {
-      id: res.id,
-      full_name: typeof res.full_name === 'string' ? res.full_name : res.email,
-      email: res.email,
-      phone_e164: res.phone_e164 ?? null,
-      role: res.role,
-      city: res.city ?? null,
-      avatar_r2_key: res.avatar_r2_key ?? null,
-      email_verified_at: res.email_verified_at ?? null,
-      created_at: res.created_at,
-      updated_at: res.updated_at,
-    };
-  }
-  return null;
-}
-
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [booting, setBooting] = useState<boolean>(() => Boolean(getStoredToken()));
@@ -72,10 +44,9 @@ export function App() {
     apiRequest<MeResponse>('/me')
       .then((res) => {
         if (!active) return;
-        const resolved = extractUser(res);
-        if (resolved && (resolved.role === 'admin' || resolved.role === 'guide')) {
-          setUser(resolved);
-          setTab(resolved.role === 'admin' ? 'dashboard' : 'bookings');
+        if (res.user.role === 'admin' || res.user.role === 'guide') {
+          setUser(res.user);
+          setTab(res.user.role === 'admin' ? 'dashboard' : 'bookings');
         } else {
           clearStoredToken();
         }
