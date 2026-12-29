@@ -83,6 +83,36 @@ export interface MountainItem {
   cover_r2_key: string | null;
 }
 
+export type ScheduleStatus = 'open' | 'full' | 'closed' | 'cancelled';
+
+export type TrailStatus = 'open' | 'caution' | 'closed';
+
+export type ExpeditionDifficulty = 'easy' | 'moderate' | 'hard';
+
+export interface ExpeditionItem {
+  id: string;
+  slug: string;
+  title: string;
+  route_name: string | null;
+  difficulty: ExpeditionDifficulty | string;
+  duration_days: number | null;
+  duration_nights: number | null;
+  distance_km: number | null;
+  elevation_gain_m: number | null;
+  base_price_idr: number;
+  rating_avg: number | null;
+  review_count: number | null;
+  trail_status: TrailStatus | string;
+  meeting_point: string | null;
+  timezone: string | null;
+  mountain_name: string | null;
+  province: string | null;
+  region: string | null;
+  elevation_m: number | null;
+  cover_r2_key: string | null;
+  next_start_date?: string | null;
+}
+
 export interface CreateSchedulePayload {
   expedition_id: string;
   start_date: string;
@@ -102,7 +132,19 @@ export interface CreateScheduleResponse {
   quota_total: number;
   quota_left: number;
   initialized_gear_count: number;
-  status: string;
+  status: ScheduleStatus;
+}
+
+export interface UpdateGearStockPayload {
+  schedule_id: string;
+  gear_id: string;
+  stock_total: number;
+}
+
+export interface UpdateTrailStatusPayload {
+  status: TrailStatus;
+  reason?: string | null;
+  source: string;
 }
 
 export type RescheduleStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
@@ -143,4 +185,10 @@ export interface SosEvent {
   hiker_phone: string | null;
   booking_code: string | null;
   expedition_title: string | null;
+}
+
+export interface CheckinPayload {
+  booking_code: string;
+  qr_token: string;
+  mark_gear_picked_up: boolean;
 }

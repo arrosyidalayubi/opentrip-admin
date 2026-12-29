@@ -3,8 +3,11 @@ import {
   AlertCircle,
   Battery,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   MapPin,
+  QrCode,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -13,14 +16,14 @@ import {
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
 import { formatDate, formatDateTime, formatIdr } from '../lib/format';
-import type { RescheduleRequest, SosEvent, SosStatus, UserRole } from '../types';
+import type { CheckinPayload, RescheduleRequest, SosEvent, UserRole } from '../types';
 
 interface BookingsViewProps {
   role: UserRole;
   onUnauthorized: () => void;
 }
 
-type SubTab = 'reschedule' | 'sos' | 'manifest';
+type SubTab = 'reschedule' | 'sos' | 'manifest' | 'checkin';
 
 const RESCHEDULE_STYLE: Record<string, string> = {
   pending: 'bg-amber-50 text-amber-700',
@@ -36,8 +39,125 @@ const SOS_STYLE: Record<string, string> = {
   cancelled_by_user: 'bg-slate-100 text-slate-600',
 };
 
+interface ManifestParticipant {
+  id: string;
+  full_name: string;
+  id_type: string | null;
+  id_number_last4: string | null;
+  id_number_plain?: string | null;
+  phone_e164: string | null;
+  emergency_contact_name: string | null;
+  emergency_contact_phone_e164: string | null;
+}
+
+interface ManifestBookingRow {
+  booking_id: string;
+  booking_code: string;
+  status: string;
+  simaksi_status: string | null;
+  participant_count: number;
+  checked_in_at: string | null;
+  checklist_confirmed_at: string | null;
+  buyer_name: string;
+  buyer_phone: string | null;
+  buyer_email: string;
+  participants: ManifestParticipant[];
+}
+
+interface ManifestGearRow {
+  gear_id: string;
+  name: string;
+  spec_label: string | null;
+  pickup_point: string | null;
+  total_units_ordered: number;
+}
+
+interface ManifestParsed {
+  schedule: Record<string, unknown> | null;
+  bookings: ManifestBookingRow[];
+  gears: ManifestGearRow[];
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+function str(v: unknown): string | null {
+  return typeof v === 'string' ? v : null;
+}
+
+function num(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+}
+
+function parseManifestPayload(raw: unknown): ManifestParsed {
+  if (!isRecord(raw)) {
+    return { schedule: null, bookings: [], gears: [] };
+  }
+
+  const schedule = isRecord(raw.schedule) ? raw.schedule : null;
+  const rawBookings = Array.isArray(raw.bookings)
+    ? raw.bookings
+    : Array.isArray(raw.items)
+      ? raw.items
+      : [];
+  const rawGears = Array.isArray(raw.gear_summary)
+    ? raw.gear_summary
+    : Array.isArray(raw.gearSummary)
+      ? raw.gearSummary
+      : Array.isArray(raw.gears)
+        ? raw.gears
+        : [];
+
+  const bookings: ManifestBookingRow[] = rawBookings.filter(isRecord).map((b) => {
+    const rawParticipants = Array.isArray(b.participants) ? b.participants : [];
+    const participants: ManifestParticipant[] = rawParticipants.filter(isRecord).map((p) => ({
+      id: str(p.id) ?? '',
+      full_name: str(p.full_name) ?? '-',
+      id_type: str(p.id_type),
+      id_number_last4: str(p.id_number_last4),
+      id_number_plain: str(p.id_number_plain),
+      phone_e164: str(p.phone_e164),
+      emergency_contact_name: str(p.emergency_contact_name),
+      emergency_contact_phone_e164: str(p.emergency_contact_phone_e164),
+    }));
+
+    return {
+      booking_id: str(b.booking_id) ?? str(b.id) ?? '',
+      booking_code: str(b.booking_code) ?? '-',
+      status: str(b.status) ?? '-',
+      simaksi_status: str(b.simaksi_status),
+      participant_count: num(b.participant_count),
+      checked_in_at: str(b.checked_in_at),
+      checklist_confirmed_at: str(b.checklist_confirmed_at),
+      buyer_name: str(b.buyer_name) ?? '-',
+      buyer_phone: str(b.buyer_phone),
+      buyer_email: str(b.buyer_email) ?? '-',
+      participants,
+    };
+  });
+
+  const gears: ManifestGearRow[] = rawGears.filter(isRecord).map((g) => ({
+    gear_id: str(g.gear_id) ?? str(g.id) ?? '',
+    name: str(g.name) ?? '-',
+    spec_label: str(g.spec_label),
+    pickup_point: str(g.pickup_point),
+    total_units_ordered: num(g.total_units_ordered),
+  }));
+
+  return { schedule, bookings, gears };
+}
+
 function formatApiError(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return err.message;
+  if (err instanceof ApiError) {
+    if (err.details) {
+      const first = Object.entries(err.details)[0];
+      if (first?.[1]?.[0]) {
+        return `${err.message}: ${first[0]} — ${first[1][0]}`;
+      }
+    }
+    return err.message;
+  }
   return err instanceof Error ? err.message : fallback;
 }
 
@@ -68,6 +188,16 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
   const [manifestEndpoint, setManifestEndpoint] = useState<string | null>(null);
   const [manifestLoading, setManifestLoading] = useState(false);
   const [manifestError, setManifestError] = useState<string | null>(null);
+  const [manifestShowRaw, setManifestShowRaw] = useState(false);
+  const [expandedBookingId, setExpandedBookingId] = useState<string | null>(null);
+
+  // Check-in QR state
+  const [bookingCode, setBookingCode] = useState('');
+  const [qrToken, setQrToken] = useState('');
+  const [markGearPickedUp, setMarkGearPickedUp] = useState(true);
+  const [checkinBusy, setCheckinBusy] = useState(false);
+  const [checkinError, setCheckinError] = useState<string | null>(null);
+  const [checkinResult, setCheckinResult] = useState<unknown>(null);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -152,11 +282,11 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
     }
   }
 
-  async function updateSosStatus(ev: SosEvent, nextStatus: Exclude<SosStatus, 'active' | 'cancelled_by_user'>) {
+  async function updateSosStatus(ev: SosEvent, nextStatus: 'acknowledged' | 'resolved') {
     const label =
       nextStatus === 'acknowledged'
-        ? `Tandai SOS ${ev.booking_code ?? ev.id} sudah ditangani (acknowledged)?`
-        : `Tandai SOS ${ev.booking_code ?? ev.id} selesai (resolved)?`;
+        ? `Tandai SOS ${ev.booking_code ?? ev.id} sudah ditangani (acknowledged)? Notifikasi akan dikirim ke pendaki.`
+        : `Tandai SOS ${ev.booking_code ?? ev.id} selesai (resolved)? Notifikasi akan dikirim ke pendaki.`;
     if (!window.confirm(label)) return;
 
     setSosBusyId(ev.id);
@@ -184,11 +314,22 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
     const id = scheduleId.trim();
     if (!id) return;
 
-    const endpoint = `/admin/schedules/${encodeURIComponent(id)}/manifest?include_pii=${includePii ? 'true' : 'false'}`;
+    const piiFlag = isAdmin && includePii;
+    if (
+      piiFlag &&
+      !window.confirm(
+        'Melihat NIK/paspor terdekripsi (include_pii=true) akan dicatat di audit_logs (admin.manifest_pii_viewed). Lanjutkan?'
+      )
+    ) {
+      return;
+    }
+
+    const endpoint = `/admin/schedules/${encodeURIComponent(id)}/manifest?include_pii=${piiFlag ? 'true' : 'false'}`;
     setManifestEndpoint(endpoint);
     setManifestLoading(true);
     setManifestError(null);
     setManifestData(null);
+    setExpandedBookingId(null);
 
     try {
       const data = await apiRequest<unknown>(endpoint);
@@ -204,18 +345,55 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
     }
   }
 
+  async function handleCheckinSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setCheckinError(null);
+    setCheckinResult(null);
+
+    const code = bookingCode.trim();
+    const token = qrToken.trim();
+    if (code.length < 4 || code.length > 40) {
+      setCheckinError('booking_code wajib 4–40 karakter.');
+      return;
+    }
+    if (token.length < 16 || token.length > 200) {
+      setCheckinError('qr_token wajib 16–200 karakter.');
+      return;
+    }
+
+    const payload: CheckinPayload = {
+      booking_code: code,
+      qr_token: token,
+      mark_gear_picked_up: markGearPickedUp,
+    };
+
+    setCheckinBusy(true);
+    try {
+      const res = await apiRequest<unknown>('/admin/checkin/scan', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setCheckinResult(res);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setCheckinError(formatApiError(err, 'Gagal melakukan check-in QR'));
+    } finally {
+      setCheckinBusy(false);
+    }
+  }
+
   const activeSosCount = sosEvents.filter((s) => s.status === 'active').length;
+  const parsedManifest = manifestData ? parseManifestPayload(manifestData) : null;
 
   return (
     <div className="space-y-5">
       <div>
         <h2 className="text-xl font-bold text-slate-900">Operasional &amp; Booking</h2>
         <p className="text-sm text-slate-500">
-          Kelola reschedule booking, pantau insiden SOS real-time, dan cek manifest per jadwal.
-          <span className="ml-1 text-slate-400">
-            (Verifikasi pembayaran manual global membutuhkan endpoint baru{' '}
-            <code>GET /admin/bookings</code> di backend.)
-          </span>
+          Reschedule booking, insiden SOS real-time, manifest per jadwal, dan check-in QR
         </p>
       </div>
 
@@ -257,6 +435,18 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
         >
           <Search className="h-4 w-4" />
           Manifest Jadwal
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('checkin')}
+          className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition ${
+            subTab === 'checkin'
+              ? 'bg-emerald-600 text-white'
+              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <QrCode className="h-4 w-4" />
+          Check-in QR
         </button>
       </div>
 
@@ -345,15 +535,16 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
                           {item.user_name}
                         </td>
                         <td className="px-5 py-3 text-xs text-slate-700">
-                          <div>{formatDate(item.from_start_date)} &rarr; {formatDate(item.to_start_date)}</div>
+                          <div>
+                            {formatDate(item.from_start_date)} &rarr;{' '}
+                            {formatDate(item.to_start_date)}
+                          </div>
                           <div className="font-mono text-[11px] text-slate-400">
                             {item.from_schedule_id} &rarr; {item.to_schedule_id}
                           </div>
                         </td>
                         <td className="px-5 py-3 text-right font-semibold text-slate-900">
-                          {item.price_diff_idr === 0
-                            ? 'Rp0'
-                            : formatIdr(item.price_diff_idr)}
+                          {item.price_diff_idr === 0 ? 'Rp0' : formatIdr(item.price_diff_idr)}
                         </td>
                         <td className="max-w-52 px-5 py-3 text-xs text-slate-600">
                           {item.reason ?? '-'}
@@ -499,9 +690,7 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
                             <div className="font-semibold text-slate-900">
                               {ev.hiker_name ?? ev.user_id ?? 'Anonim'}
                             </div>
-                            <div className="text-xs text-slate-500">
-                              {ev.hiker_phone ?? '-'}
-                            </div>
+                            <div className="text-xs text-slate-500">{ev.hiker_phone ?? '-'}</div>
                             <div className="mt-1 text-xs text-slate-700">
                               {ev.expedition_title ?? '-'}
                             </div>
@@ -594,15 +783,17 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
               />
             </div>
 
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
-              <input
-                type="checkbox"
-                checked={includePii}
-                onChange={(e) => setIncludePii(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-emerald-600"
-              />
-              Sertakan PII (<code>include_pii=true</code>)
-            </label>
+            {isAdmin && (
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={includePii}
+                  onChange={(e) => setIncludePii(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                />
+                Dekripsi NIK/Paspor (diaudit)
+              </label>
+            )}
 
             <button
               type="submit"
@@ -620,13 +811,290 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
             </div>
           )}
 
-          {manifestEndpoint && !manifestLoading && !manifestError && (
-            <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-900 shadow-xs">
-              <div className="border-b border-slate-700 px-4 py-2 font-mono text-xs text-slate-300">
-                GET {manifestEndpoint}
+          {manifestEndpoint && !manifestLoading && !manifestError && parsedManifest && (
+            <div className="space-y-4">
+              {parsedManifest.schedule && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">
+                      {str(parsedManifest.schedule.expedition_title) ?? 'Jadwal Ekspedisi'}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {formatDate(str(parsedManifest.schedule.start_date) ?? '')} &rarr;{' '}
+                      {formatDate(str(parsedManifest.schedule.end_date) ?? '')} &middot; Meeting:{' '}
+                      {str(parsedManifest.schedule.meeting_point) ?? '-'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs">
+                    <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
+                      {str(parsedManifest.schedule.status) ?? '-'}
+                    </span>
+                    <span className="text-slate-600">
+                      Kuota tersisa:{' '}
+                      <strong>
+                        {num(parsedManifest.schedule.quota_left)} /{' '}
+                        {num(parsedManifest.schedule.quota_total)}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setManifestShowRaw((v) => !v)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {manifestShowRaw ? 'Tutup JSON' : 'Raw JSON'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {parsedManifest.bookings.length > 0 && (
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+                  <div className="border-b border-slate-100 px-5 py-3 text-sm font-semibold text-slate-900">
+                    Daftar Booking ({parsedManifest.bookings.length})
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-225 text-left text-sm">
+                      <thead className="bg-slate-50 text-xs font-medium text-slate-500 uppercase">
+                        <tr>
+                          <th className="px-5 py-3">Kode</th>
+                          <th className="px-5 py-3">Pemesan</th>
+                          <th className="px-5 py-3">Status &amp; SIMAKSI</th>
+                          <th className="px-5 py-3">Check-in</th>
+                          <th className="px-5 py-3 text-right">Peserta</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {parsedManifest.bookings.map((b) => {
+                          const open = expandedBookingId === b.booking_id;
+                          return (
+                            <>
+                              <tr key={b.booking_id} className="hover:bg-slate-50">
+                                <td className="px-5 py-3 font-mono text-xs font-semibold text-slate-900">
+                                  {b.booking_code}
+                                </td>
+                                <td className="px-5 py-3">
+                                  <div className="font-medium text-slate-900">{b.buyer_name}</div>
+                                  <div className="text-xs text-slate-500">{b.buyer_email}</div>
+                                  {b.buyer_phone && (
+                                    <div className="text-xs text-slate-400">{b.buyer_phone}</div>
+                                  )}
+                                </td>
+                                <td className="px-5 py-3 text-xs">
+                                  <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">
+                                    {b.status}
+                                  </span>
+                                  <div className="mt-1 text-slate-500">
+                                    SIMAKSI: {b.simaksi_status ?? '-'}
+                                  </div>
+                                </td>
+                                <td className="px-5 py-3 text-xs text-slate-600">
+                                  {b.checked_in_at ? formatDateTime(b.checked_in_at) : 'Belum'}
+                                </td>
+                                <td className="px-5 py-3 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedBookingId(open ? null : b.booking_id)
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                                  >
+                                    {b.participant_count} org
+                                    {open ? (
+                                      <ChevronUp className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <ChevronDown className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                </td>
+                              </tr>
+                              {open && (
+                                <tr key={`${b.booking_id}-participants`} className="bg-slate-50">
+                                  <td colSpan={5} className="px-5 py-3">
+                                    {b.participants.length === 0 ? (
+                                      <p className="text-xs text-slate-500">
+                                        Data peserta tidak ada pada respons.
+                                      </p>
+                                    ) : (
+                                      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                                        <table className="w-full text-left text-xs">
+                                          <thead className="bg-slate-100 text-[11px] font-medium text-slate-500 uppercase">
+                                            <tr>
+                                              <th className="px-3 py-2">Nama</th>
+                                              <th className="px-3 py-2">Identitas</th>
+                                              <th className="px-3 py-2">Telepon</th>
+                                              <th className="px-3 py-2">Kontak Darurat</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-slate-100">
+                                            {b.participants.map((p) => (
+                                              <tr key={p.id || p.full_name}>
+                                                <td className="px-3 py-2 font-medium text-slate-800">
+                                                  {p.full_name}
+                                                </td>
+                                                <td className="px-3 py-2 font-mono text-slate-600">
+                                                  {p.id_type ?? '-'}:{' '}
+                                                  {p.id_number_plain
+                                                    ? p.id_number_plain
+                                                    : `••••${p.id_number_last4 ?? ''}`}
+                                                </td>
+                                                <td className="px-3 py-2 text-slate-600">
+                                                  {p.phone_e164 ?? '-'}
+                                                </td>
+                                                <td className="px-3 py-2 text-slate-600">
+                                                  {p.emergency_contact_name ?? '-'} (
+                                                  {p.emergency_contact_phone_e164 ?? '-'})
+                                                </td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+                              )}
+                            </>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {parsedManifest.gears.length > 0 && (
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+                  <div className="border-b border-slate-100 px-5 py-3 text-sm font-semibold text-slate-900">
+                    Rekap Gear Sewa ({parsedManifest.gears.length} item)
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="bg-slate-50 text-xs font-medium text-slate-500 uppercase">
+                        <tr>
+                          <th className="px-5 py-3">Gear</th>
+                          <th className="px-5 py-3">Spesifikasi</th>
+                          <th className="px-5 py-3">Titik Ambil</th>
+                          <th className="px-5 py-3 text-right">Total Unit</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {parsedManifest.gears.map((g) => (
+                          <tr key={g.gear_id || g.name}>
+                            <td className="px-5 py-3 font-medium text-slate-900">{g.name}</td>
+                            <td className="px-5 py-3 text-xs text-slate-600">
+                              {g.spec_label ?? '-'}
+                            </td>
+                            <td className="px-5 py-3 text-xs text-slate-600">
+                              {g.pickup_point ?? '-'}
+                            </td>
+                            <td className="px-5 py-3 text-right font-semibold text-slate-900">
+                              {g.total_units_ordered}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {(manifestShowRaw ||
+                (!parsedManifest.schedule && parsedManifest.bookings.length === 0)) && (
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-900 shadow-xs">
+                  <div className="border-b border-slate-700 px-4 py-2 font-mono text-xs text-slate-300">
+                    Raw JSON — GET {manifestEndpoint}
+                  </div>
+                  <pre className="max-h-[60vh] overflow-auto p-4 font-mono text-xs text-slate-100">
+                    {JSON.stringify(manifestData, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB: CHECK-IN QR */}
+      {subTab === 'checkin' && (
+        <div className="max-w-xl space-y-4">
+          <form
+            onSubmit={handleCheckinSubmit}
+            className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+          >
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Check-in Peserta (QR)</h3>
+              <p className="text-xs text-slate-500">
+                <code>POST /api/v1/admin/checkin/scan</code>
+              </p>
+            </div>
+
+            {checkinError && (
+              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{checkinError}</span>
               </div>
-              <pre className="max-h-[60vh] overflow-auto p-4 font-mono text-xs text-slate-100">
-                {JSON.stringify(manifestData, null, 2)}
+            )}
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                booking_code (4–40 karakter)
+              </label>
+              <input
+                type="text"
+                required
+                minLength={4}
+                maxLength={40}
+                value={bookingCode}
+                onChange={(e) => setBookingCode(e.target.value)}
+                placeholder="OTP-XXXX"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                qr_token (16–200 karakter)
+              </label>
+              <textarea
+                rows={3}
+                required
+                minLength={16}
+                maxLength={200}
+                value={qrToken}
+                onChange={(e) => setQrToken(e.target.value)}
+                placeholder="Tempel token QR dari e-ticket pendaki"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={markGearPickedUp}
+                onChange={(e) => setMarkGearPickedUp(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+              />
+              Tandai gear sewa sudah diambil (<code>mark_gear_picked_up</code>)
+            </label>
+
+            <button
+              type="submit"
+              disabled={checkinBusy}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+            >
+              <QrCode className="h-4 w-4" />
+              {checkinBusy ? 'Memverifikasi...' : 'Verifikasi Check-in'}
+            </button>
+          </form>
+
+          {checkinResult !== null && (
+            <div className="overflow-hidden rounded-xl border border-emerald-200 bg-slate-900 shadow-xs">
+              <div className="flex items-center gap-2 border-b border-slate-700 px-4 py-2 text-xs font-semibold text-emerald-400">
+                <CheckCircle2 className="h-4 w-4" />
+                Check-in berhasil — respons server
+              </div>
+              <pre className="max-h-72 overflow-auto p-4 font-mono text-xs text-slate-100">
+                {JSON.stringify(checkinResult, null, 2)}
               </pre>
             </div>
           )}

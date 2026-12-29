@@ -4,18 +4,26 @@ import {
   Calendar,
   CheckCircle2,
   Database,
+  Flag,
   Image as ImageIcon,
   Mountain,
   Plus,
   RefreshCw,
+  Search,
+  Wrench,
   X,
 } from 'lucide-react';
-import { ApiError, apiRequest, buildUploadUrl } from '../lib/api';
+import { ApiError, apiRequest, apiRequestWithMeta, buildUploadUrl } from '../lib/api';
 import { formatIdr } from '../lib/format';
 import type {
   CreateSchedulePayload,
   CreateScheduleResponse,
+  ExpeditionItem,
   MountainItem,
+  ScheduleStatus,
+  TrailStatus,
+  UpdateGearStockPayload,
+  UpdateTrailStatusPayload,
   UserRole,
 } from '../types';
 
@@ -26,38 +34,74 @@ interface TripsViewProps {
 
 type SubTab = 'mountains' | 'schedules' | 'expeditions';
 
-interface ExpeditionOption {
-  id: string;
-  title: string;
-  slug?: string;
+const MOUNTAIN_COVER_REGEX = /^mountains\/covers\/[a-zA-Z0-9_-]+\.(jpg|png|webp)$/;
+const SCHEDULE_STATUS_OPTIONS: ScheduleStatus[] = ['open', 'full', 'closed', 'cancelled'];
+const TRAIL_STATUS_OPTIONS: TrailStatus[] = ['open', 'caution', 'closed'];
+
+const TRAIL_BADGE_STYLE: Record<string, string> = {
+  open: 'bg-emerald-50 text-emerald-700',
+  caution: 'bg-amber-50 text-amber-800',
+  closed: 'bg-red-50 text-red-700',
+};
+
+const DIFFICULTY_BADGE_STYLE: Record<string, string> = {
+  easy: 'bg-sky-50 text-sky-700',
+  moderate: 'bg-amber-50 text-amber-700',
+  hard: 'bg-red-50 text-red-700',
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-function extractExpeditionOptions(payload: unknown): ExpeditionOption[] {
+function asString(v: unknown): string | null {
+  return typeof v === 'string' ? v : null;
+}
+
+function asNumber(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function extractExpeditions(payload: unknown): ExpeditionItem[] {
   let list: unknown[] = [];
   if (Array.isArray(payload)) {
     list = payload;
-  } else if (payload && typeof payload === 'object') {
-    const obj = payload as Record<string, unknown>;
-    if (Array.isArray(obj.items)) list = obj.items;
-    else if (Array.isArray(obj.expeditions)) list = obj.expeditions;
-    else if (Array.isArray(obj.results)) list = obj.results;
+  } else if (isRecord(payload)) {
+    if (Array.isArray(payload.items)) list = payload.items;
+    else if (Array.isArray(payload.expeditions)) list = payload.expeditions;
+    else if (Array.isArray(payload.results)) list = payload.results;
   }
 
   return list
-    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((item) => ({
-      id: typeof item.id === 'string' ? item.id : '',
-      title:
-        typeof item.title === 'string'
-          ? item.title
-          : typeof item.name === 'string'
-            ? item.name
-            : typeof item.id === 'string'
-              ? item.id
-              : 'Tanpa judul',
-      slug: typeof item.slug === 'string' ? item.slug : undefined,
-    }))
-    .filter((opt) => opt.id.length > 0);
+    .filter(isRecord)
+    .map((item): ExpeditionItem | null => {
+      const id = asString(item.id);
+      if (!id) return null;
+      return {
+        id,
+        slug: asString(item.slug) ?? id,
+        title: asString(item.title) ?? asString(item.name) ?? id,
+        route_name: asString(item.route_name),
+        difficulty: asString(item.difficulty) ?? '-',
+        duration_days: asNumber(item.duration_days),
+        duration_nights: asNumber(item.duration_nights),
+        distance_km: asNumber(item.distance_km),
+        elevation_gain_m: asNumber(item.elevation_gain_m),
+        base_price_idr: asNumber(item.base_price_idr) ?? 0,
+        rating_avg: asNumber(item.rating_avg),
+        review_count: asNumber(item.review_count),
+        trail_status: asString(item.trail_status) ?? 'open',
+        meeting_point: asString(item.meeting_point),
+        timezone: asString(item.timezone),
+        mountain_name: asString(item.mountain_name),
+        province: asString(item.province),
+        region: asString(item.region),
+        elevation_m: asNumber(item.elevation_m),
+        cover_r2_key: asString(item.cover_r2_key),
+        next_start_date: asString(item.next_start_date),
+      };
+    })
+    .filter((item): item is ExpeditionItem => item !== null);
 }
 
 function formatApiError(err: unknown, fallback: string): string {
@@ -81,6 +125,24 @@ function toIsoFromLocal(value: string): string {
   return date.toISOString();
 }
 
+interface ExpeditionFilters {
+  q: string;
+  difficulty: string;
+  month: string;
+  sort: string;
+}
+
+function buildExpeditionsQuery(filters: ExpeditionFilters, cursor?: string | null): string {
+  const params = new URLSearchParams();
+  params.set('limit', '20');
+  params.set('sort', filters.sort || 'popular');
+  if (filters.q) params.set('q', filters.q);
+  if (filters.difficulty) params.set('difficulty', filters.difficulty);
+  if (filters.month) params.set('month', filters.month);
+  if (cursor) params.set('cursor', cursor);
+  return params.toString();
+}
+
 export function TripsView({ role, onUnauthorized }: TripsViewProps) {
   const isAdmin = role === 'admin';
   const [subTab, setSubTab] = useState<SubTab>(isAdmin ? 'mountains' : 'expeditions');
@@ -98,11 +160,33 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
   const [coverError, setCoverError] = useState<string | null>(null);
 
   // Expeditions
+  const [expeditions, setExpeditions] = useState<ExpeditionItem[]>([]);
   const [expeditionsRaw, setExpeditionsRaw] = useState<unknown>(null);
-  const [expeditionOptions, setExpeditionOptions] = useState<ExpeditionOption[]>([]);
+  const [expCursor, setExpCursor] = useState<string | null>(null);
+  const [expShowRaw, setExpShowRaw] = useState(false);
   const [expLoading, setExpLoading] = useState(true);
+  const [expLoadingMore, setExpLoadingMore] = useState(false);
   const [expError, setExpError] = useState<string | null>(null);
   const [expRefreshKey, setExpRefreshKey] = useState(0);
+
+  const [expQInput, setExpQInput] = useState('');
+  const [expDifficultyInput, setExpDifficultyInput] = useState('');
+  const [expMonthInput, setExpMonthInput] = useState('');
+  const [expSortInput, setExpSortInput] = useState('popular');
+  const [appliedExpFilters, setAppliedExpFilters] = useState<ExpeditionFilters>({
+    q: '',
+    difficulty: '',
+    month: '',
+    sort: 'popular',
+  });
+
+  // Trail status modal
+  const [trailTarget, setTrailTarget] = useState<ExpeditionItem | null>(null);
+  const [trailStatus, setTrailStatus] = useState<TrailStatus>('open');
+  const [trailReason, setTrailReason] = useState('');
+  const [trailSource, setTrailSource] = useState('Tim Ops Basecamp');
+  const [trailSaving, setTrailSaving] = useState(false);
+  const [trailError, setTrailError] = useState<string | null>(null);
 
   // Create schedule form
   const [expId, setExpId] = useState('');
@@ -112,17 +196,25 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
   const [regDeadline, setRegDeadline] = useState('');
   const [priceIdr, setPriceIdr] = useState('350000');
   const [quotaTotal, setQuotaTotal] = useState('15');
-  const [defaultGearStock, setDefaultGearStock] = useState('10');
+  const [defaultGearStock, setDefaultGearStock] = useState('15');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [createSuccess, setCreateSuccess] = useState<CreateScheduleResponse | null>(null);
 
   // Update schedule status form
   const [statusScheduleId, setStatusScheduleId] = useState('');
-  const [nextScheduleStatus, setNextScheduleStatus] = useState('open');
+  const [nextScheduleStatus, setNextScheduleStatus] = useState<ScheduleStatus>('open');
   const [statusBusy, setStatusBusy] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusSuccess, setStatusSuccess] = useState<string | null>(null);
+
+  // Update gear stock form
+  const [gearScheduleId, setGearScheduleId] = useState('');
+  const [gearId, setGearId] = useState('');
+  const [gearStockTotal, setGearStockTotal] = useState('15');
+  const [gearBusy, setGearBusy] = useState(false);
+  const [gearError, setGearError] = useState<string | null>(null);
+  const [gearSuccess, setGearSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -151,15 +243,17 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
 
   useEffect(() => {
     let active = true;
+    const qs = buildExpeditionsQuery(appliedExpFilters);
 
-    apiRequest<unknown>('/expeditions')
-      .then((data) => {
+    apiRequestWithMeta<unknown>(`/expeditions?${qs}`)
+      .then((res) => {
         if (!active) return;
-        setExpeditionsRaw(data);
-        const opts = extractExpeditionOptions(data);
-        setExpeditionOptions(opts);
-        if (opts.length > 0) {
-          setExpId((prev) => prev || opts[0].id);
+        setExpeditionsRaw(res.data);
+        const list = extractExpeditions(res.data);
+        setExpeditions(list);
+        setExpCursor(res.meta?.next_cursor ?? null);
+        if (list.length > 0) {
+          setExpId((prev) => prev || list[0].id);
         }
       })
       .catch((err: unknown) => {
@@ -177,12 +271,75 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
     return () => {
       active = false;
     };
-  }, [expRefreshKey, onUnauthorized]);
+  }, [appliedExpFilters, expRefreshKey, onUnauthorized]);
 
   function handleRefreshExpeditions() {
     setExpLoading(true);
     setExpError(null);
     setExpRefreshKey((k) => k + 1);
+  }
+
+  function handleExpFilterSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const next: ExpeditionFilters = {
+      q: expQInput.trim(),
+      difficulty: expDifficultyInput,
+      month: expMonthInput.trim(),
+      sort: expSortInput,
+    };
+    setExpLoading(true);
+    setExpError(null);
+    if (
+      next.q === appliedExpFilters.q &&
+      next.difficulty === appliedExpFilters.difficulty &&
+      next.month === appliedExpFilters.month &&
+      next.sort === appliedExpFilters.sort
+    ) {
+      setExpRefreshKey((k) => k + 1);
+    } else {
+      setAppliedExpFilters(next);
+    }
+  }
+
+  function handleExpFilterReset() {
+    const empty: ExpeditionFilters = { q: '', difficulty: '', month: '', sort: 'popular' };
+    setExpQInput('');
+    setExpDifficultyInput('');
+    setExpMonthInput('');
+    setExpSortInput('popular');
+    setExpLoading(true);
+    setExpError(null);
+    if (
+      appliedExpFilters.q === '' &&
+      appliedExpFilters.difficulty === '' &&
+      appliedExpFilters.month === '' &&
+      appliedExpFilters.sort === 'popular'
+    ) {
+      setExpRefreshKey((k) => k + 1);
+    } else {
+      setAppliedExpFilters(empty);
+    }
+  }
+
+  async function handleLoadMoreExpeditions() {
+    if (!expCursor || expLoadingMore) return;
+    setExpLoadingMore(true);
+    setExpError(null);
+    try {
+      const qs = buildExpeditionsQuery(appliedExpFilters, expCursor);
+      const res = await apiRequestWithMeta<unknown>(`/expeditions?${qs}`);
+      const more = extractExpeditions(res.data);
+      setExpeditions((prev) => [...prev, ...more]);
+      setExpCursor(res.meta?.next_cursor ?? null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setExpError(formatApiError(err, 'Gagal memuat halaman ekspedisi berikutnya'));
+    } finally {
+      setExpLoadingMore(false);
+    }
   }
 
   function openCoverModal(m: MountainItem) {
@@ -194,13 +351,20 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
   async function handleSaveCover(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!editingMountain) return;
+    const trimmed = coverKeyInput.trim();
+    if (trimmed && !MOUNTAIN_COVER_REGEX.test(trimmed)) {
+      setCoverError(
+        'Format wajib mountains/covers/<nama_file>.(jpg|png|webp) (huruf, angka, _, -).'
+      );
+      return;
+    }
+
     setCoverSaving(true);
     setCoverError(null);
     try {
-      // Catatan: pastikan nama field body sesuai updateMountainCoverSchema di src/routes/admin.ts
       await apiRequest(`/admin/mountains/${encodeURIComponent(editingMountain.id)}/cover`, {
         method: 'PATCH',
-        body: JSON.stringify({ cover_r2_key: coverKeyInput.trim() || null }),
+        body: JSON.stringify({ cover_r2_key: trimmed || null }),
       });
       setEditingMountain(null);
       setMountainsLoading(true);
@@ -214,6 +378,61 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
       setCoverError(formatApiError(err, 'Gagal memperbarui cover gunung'));
     } finally {
       setCoverSaving(false);
+    }
+  }
+
+  function openTrailModal(item: ExpeditionItem) {
+    const normalized: TrailStatus =
+      item.trail_status === 'caution' || item.trail_status === 'closed'
+        ? item.trail_status
+        : 'open';
+    setTrailTarget(item);
+    setTrailStatus(normalized);
+    setTrailReason('');
+    setTrailSource('Tim Ops Basecamp');
+    setTrailError(null);
+  }
+
+  async function handleSaveTrailStatus(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!trailTarget) return;
+    const sourceTrimmed = trailSource.trim();
+    const reasonTrimmed = trailReason.trim();
+    if (sourceTrimmed.length < 2 || sourceTrimmed.length > 120) {
+      setTrailError('Sumber informasi wajib 2–120 karakter.');
+      return;
+    }
+    if (reasonTrimmed.length > 300) {
+      setTrailError('Alasan maksimal 300 karakter.');
+      return;
+    }
+
+    const payload: UpdateTrailStatusPayload = {
+      status: trailStatus,
+      reason: reasonTrimmed || null,
+      source: sourceTrimmed,
+    };
+
+    setTrailSaving(true);
+    setTrailError(null);
+    try {
+      await apiRequest(
+        `/admin/expeditions/${encodeURIComponent(trailTarget.id)}/trail-status`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }
+      );
+      setTrailTarget(null);
+      handleRefreshExpeditions();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setTrailError(formatApiError(err, 'Gagal memperbarui status jalur'));
+    } finally {
+      setTrailSaving(false);
     }
   }
 
@@ -231,19 +450,19 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
       return;
     }
     if (endDate < startDate) {
-      setCreateError('Tanggal selesai tidak boleh lebih awal dari tanggal mulai.');
+      setCreateError('end_date tidak boleh lebih awal dari start_date.');
       return;
     }
-    if (!Number.isInteger(priceNum) || priceNum < 0) {
-      setCreateError('Harga harus bilangan bulat >= 0.');
+    if (!Number.isInteger(priceNum) || priceNum <= 0) {
+      setCreateError('price_idr wajib bilangan bulat lebih dari 0.');
       return;
     }
-    if (!Number.isInteger(quotaNum) || quotaNum < 1) {
-      setCreateError('Kuota harus bilangan bulat >= 1.');
+    if (!Number.isInteger(quotaNum) || quotaNum < 1 || quotaNum > 200) {
+      setCreateError('quota_total wajib bilangan bulat antara 1 sampai 200.');
       return;
     }
-    if (!Number.isInteger(gearNum) || gearNum < 0) {
-      setCreateError('Stok gear default harus bilangan bulat >= 0.');
+    if (!Number.isInteger(gearNum) || gearNum < 0 || gearNum > 500) {
+      setCreateError('default_gear_stock wajib bilangan bulat antara 0 sampai 500.');
       return;
     }
 
@@ -272,6 +491,7 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
       });
       setCreateSuccess(res);
       setStatusScheduleId(res.schedule_id);
+      setGearScheduleId(res.schedule_id);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
@@ -311,12 +531,57 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
     }
   }
 
+  async function handleUpdateGearStock(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setGearError(null);
+    setGearSuccess(null);
+
+    const stockNum = Number(gearStockTotal);
+    if (!gearScheduleId.trim() || !gearId.trim()) {
+      setGearError('schedule_id dan gear_id wajib diisi.');
+      return;
+    }
+    if (!Number.isInteger(stockNum) || stockNum < 0 || stockNum > 1000) {
+      setGearError('stock_total wajib bilangan bulat antara 0 sampai 1000.');
+      return;
+    }
+
+    const payload: UpdateGearStockPayload = {
+      schedule_id: gearScheduleId.trim(),
+      gear_id: gearId.trim(),
+      stock_total: stockNum,
+    };
+
+    setGearBusy(true);
+    try {
+      await apiRequest('/admin/gear-stock', {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      setGearSuccess(
+        `Stok ${payload.gear_id} pada jadwal ${payload.schedule_id} diubah ke ${payload.stock_total}.`
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setGearError(formatApiError(err, 'Gagal memperbarui stok gear'));
+    } finally {
+      setGearBusy(false);
+    }
+  }
+
+  const trimmedCoverPreview = coverKeyInput.trim();
+  const isCoverPreviewValid =
+    trimmedCoverPreview.length > 0 && MOUNTAIN_COVER_REGEX.test(trimmedCoverPreview);
+
   return (
     <div className="space-y-5">
       <div>
         <h2 className="text-xl font-bold text-slate-900">Ekspedisi &amp; Jadwal</h2>
         <p className="text-sm text-slate-500">
-          Kelola master gunung, pembukaan jadwal baru, dan cek katalog ekspedisi live
+          Kelola cover gunung, pembukaan &amp; status jadwal, stok gear, dan status jalur ekspedisi
         </p>
       </div>
 
@@ -346,7 +611,7 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
             }`}
           >
             <Calendar className="h-4 w-4" />
-            Jadwal
+            Jadwal &amp; Gear
           </button>
         )}
         <button
@@ -359,7 +624,7 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
           }`}
         >
           <Database className="h-4 w-4" />
-          Katalog Ekspedisi
+          Katalog Ekspedisi ({expeditions.length})
         </button>
       </div>
 
@@ -471,7 +736,7 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
         </div>
       )}
 
-      {/* TAB: JADWAL */}
+      {/* TAB: JADWAL & GEAR */}
       {subTab === 'schedules' && isAdmin && (
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
           <form
@@ -481,8 +746,8 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
             <div>
               <h3 className="text-base font-bold text-slate-900">Buka Jadwal Baru</h3>
               <p className="text-xs text-slate-500">
-                <code>POST /api/v1/admin/schedules</code> — otomatis inisialisasi stok gear
-                aktif ekspedisi dan menulis audit log.
+                <code>POST /api/v1/admin/schedules</code> — otomatis inisialisasi stok gear aktif
+                ekspedisi dan menulis audit log.
               </p>
             </div>
 
@@ -511,18 +776,18 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
             )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {expeditionOptions.length > 0 && (
+              {expeditions.length > 0 && (
                 <div className="sm:col-span-2">
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
                     Pilih Ekspedisi (dari /expeditions)
                   </label>
                   <select
-                    value={expeditionOptions.some((o) => o.id === expId) ? expId : ''}
+                    value={expeditions.some((o) => o.id === expId) ? expId : ''}
                     onChange={(e) => setExpId(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
                   >
                     <option value="">-- pilih ekspedisi --</option>
-                    {expeditionOptions.map((opt) => (
+                    {expeditions.map((opt) => (
                       <option key={opt.id} value={opt.id}>
                         {opt.title} ({opt.id})
                       </option>
@@ -573,7 +838,7 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Waktu Briefing (dikonversi ke UTC ISO)
+                  Waktu Briefing (UTC ISO)
                 </label>
                 <input
                   type="datetime-local"
@@ -586,7 +851,7 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Batas Registrasi (dikonversi ke UTC ISO)
+                  Batas Registrasi (UTC ISO)
                 </label>
                 <input
                   type="datetime-local"
@@ -599,12 +864,12 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Harga (IDR)
+                  Harga (IDR, &gt; 0)
                 </label>
                 <input
                   type="number"
                   required
-                  min={0}
+                  min={1}
                   step={1000}
                   value={priceIdr}
                   onChange={(e) => setPriceIdr(e.target.value)}
@@ -617,12 +882,13 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Kuota Total
+                  Kuota Total (1–200)
                 </label>
                 <input
                   type="number"
                   required
                   min={1}
+                  max={200}
                   value={quotaTotal}
                   onChange={(e) => setQuotaTotal(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-500"
@@ -631,12 +897,13 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Stok Gear Default (per item)
+                  Stok Gear Default (0–500)
                 </label>
                 <input
                   type="number"
                   required
                   min={0}
+                  max={500}
                   value={defaultGearStock}
                   onChange={(e) => setDefaultGearStock(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-500"
@@ -654,94 +921,238 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
             </button>
           </form>
 
-          <form
-            onSubmit={handleUpdateScheduleStatus}
-            className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
-          >
-            <div>
-              <h3 className="text-base font-bold text-slate-900">Ubah Status Jadwal</h3>
-              <p className="text-xs text-slate-500">
-                <code>PATCH /api/v1/admin/schedules/:scheduleId/status</code>
-              </p>
-            </div>
-
-            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
-              Opsi status masih perlu dikonfirmasi dengan <code>updateScheduleStatusSchema</code> di
-              backend.
-            </p>
-
-            {statusError && (
-              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{statusError}</span>
-              </div>
-            )}
-
-            {statusSuccess && (
-              <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{statusSuccess}</span>
-              </div>
-            )}
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                schedule_id
-              </label>
-              <input
-                type="text"
-                required
-                value={statusScheduleId}
-                onChange={(e) => setStatusScheduleId(e.target.value)}
-                placeholder="sch_..."
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-500"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">Status</label>
-              <select
-                value={nextScheduleStatus}
-                onChange={(e) => setNextScheduleStatus(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
-              >
-                <option value="open">open</option>
-                <option value="closed">closed</option>
-                <option value="full">full</option>
-                <option value="cancelled">cancelled</option>
-                <option value="completed">completed</option>
-              </select>
-            </div>
-
-            <button
-              type="submit"
-              disabled={statusBusy || !statusScheduleId.trim()}
-              className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          <div className="space-y-5">
+            <form
+              onSubmit={handleUpdateScheduleStatus}
+              className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
             >
-              {statusBusy ? 'Menyimpan...' : 'Simpan Status'}
-            </button>
-          </form>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Ubah Status Jadwal</h3>
+                <p className="text-xs text-slate-500">
+                  <code>PATCH /api/v1/admin/schedules/:scheduleId/status</code>
+                </p>
+              </div>
+
+              {statusError && (
+                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{statusError}</span>
+                </div>
+              )}
+
+              {statusSuccess && (
+                <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{statusSuccess}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  schedule_id
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={statusScheduleId}
+                  onChange={(e) => setStatusScheduleId(e.target.value)}
+                  placeholder="sch_..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">Status</label>
+                <select
+                  value={nextScheduleStatus}
+                  onChange={(e) => setNextScheduleStatus(e.target.value as ScheduleStatus)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                >
+                  {SCHEDULE_STATUS_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="submit"
+                disabled={statusBusy || !statusScheduleId.trim()}
+                className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {statusBusy ? 'Menyimpan...' : 'Simpan Status'}
+              </button>
+            </form>
+
+            <form
+              onSubmit={handleUpdateGearStock}
+              className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+            >
+              <div>
+                <h3 className="flex items-center gap-1.5 text-base font-bold text-slate-900">
+                  <Wrench className="h-4 w-4 text-slate-500" />
+                  Update Stok Gear
+                </h3>
+                <p className="text-xs text-slate-500">
+                  <code>PATCH /api/v1/admin/gear-stock</code>
+                </p>
+              </div>
+
+              {gearError && (
+                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{gearError}</span>
+                </div>
+              )}
+
+              {gearSuccess && (
+                <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{gearSuccess}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  schedule_id
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={gearScheduleId}
+                  onChange={(e) => setGearScheduleId(e.target.value)}
+                  placeholder="sch_..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">gear_id</label>
+                <input
+                  type="text"
+                  required
+                  value={gearId}
+                  onChange={(e) => setGearId(e.target.value)}
+                  placeholder="gear_..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  stock_total (0–1000)
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  max={1000}
+                  value={gearStockTotal}
+                  onChange={(e) => setGearStockTotal(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={gearBusy || !gearScheduleId.trim() || !gearId.trim()}
+                className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {gearBusy ? 'Menyimpan...' : 'Simpan Stok Gear'}
+              </button>
+            </form>
+          </div>
         </div>
       )}
 
       {/* TAB: KATALOG EKSPEDISI */}
       {subTab === 'expeditions' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-slate-500">
-              Data live dari <code>GET /api/v1/expeditions</code> ({expeditionOptions.length} item
-              terbaca)
-            </p>
-            <button
-              type="button"
-              disabled={expLoading}
-              onClick={handleRefreshExpeditions}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          <form
+            onSubmit={handleExpFilterSubmit}
+            className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 md:grid-cols-5"
+          >
+            <div className="relative md:col-span-2">
+              <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={expQInput}
+                onChange={(e) => setExpQInput(e.target.value)}
+                placeholder="Cari judul, jalur, gunung, provinsi..."
+                className="w-full rounded-lg border border-slate-300 py-2 pr-3 pl-9 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <select
+              value={expDifficultyInput}
+              onChange={(e) => setExpDifficultyInput(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
             >
-              <RefreshCw className={`h-4 w-4 ${expLoading ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
-          </div>
+              <option value="">Semua Level</option>
+              <option value="easy">easy</option>
+              <option value="moderate">moderate</option>
+              <option value="hard">hard</option>
+            </select>
+
+            <select
+              value={expSortInput}
+              onChange={(e) => setExpSortInput(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
+            >
+              <option value="popular">Urut: Populer</option>
+              <option value="price_asc">Urut: Termurah</option>
+              <option value="nearest_date">Urut: Terdekat</option>
+            </select>
+
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="flex-1 rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
+              >
+                Filter
+              </button>
+              <button
+                type="button"
+                onClick={handleExpFilterReset}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Reset
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 md:col-span-5">
+              <div className="flex items-center gap-2 text-xs text-slate-500">
+                <label htmlFor="exp-month">Bulan jadwal:</label>
+                <input
+                  id="exp-month"
+                  type="month"
+                  value={expMonthInput}
+                  onChange={(e) => setExpMonthInput(e.target.value)}
+                  className="rounded-md border border-slate-300 px-2 py-1 text-xs outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setExpShowRaw((v) => !v)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {expShowRaw ? 'Tutup Raw JSON' : 'Lihat Raw JSON'}
+                </button>
+                <button
+                  type="button"
+                  disabled={expLoading}
+                  onClick={handleRefreshExpeditions}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${expLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              </div>
+            </div>
+          </form>
 
           {expError && (
             <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -750,56 +1161,137 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
             </div>
           )}
 
-          {expeditionOptions.length > 0 && (
-            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-50 text-xs font-medium text-slate-500 uppercase">
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-225 text-left text-sm">
+                <thead className="bg-slate-50 text-xs font-medium text-slate-500 uppercase">
+                  <tr>
+                    <th className="px-5 py-3">Ekspedisi &amp; Jalur</th>
+                    <th className="px-5 py-3">Gunung / Lokasi</th>
+                    <th className="px-5 py-3">Level &amp; Durasi</th>
+                    <th className="px-5 py-3 text-right">Harga Dasar</th>
+                    <th className="px-5 py-3">Rating</th>
+                    <th className="px-5 py-3">Status Jalur</th>
+                    <th className="px-5 py-3 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {expLoading && (
                     <tr>
-                      <th className="px-5 py-3">Judul</th>
-                      <th className="px-5 py-3">ID</th>
-                      <th className="px-5 py-3">Slug</th>
-                      {isAdmin && <th className="px-5 py-3 text-right">Aksi</th>}
+                      <td colSpan={7} className="px-5 py-8 text-center text-slate-500">
+                        Memuat katalog ekspedisi...
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {expeditionOptions.map((opt) => (
-                      <tr key={opt.id} className="hover:bg-slate-50">
-                        <td className="px-5 py-3 font-medium text-slate-900">{opt.title}</td>
-                        <td className="px-5 py-3 font-mono text-xs text-slate-600">{opt.id}</td>
-                        <td className="px-5 py-3 font-mono text-xs text-slate-400">
-                          {opt.slug ?? '-'}
+                  )}
+                  {!expLoading && expeditions.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-5 py-8 text-center text-slate-500">
+                        Tidak ada ekspedisi yang cocok.
+                      </td>
+                    </tr>
+                  )}
+                  {!expLoading &&
+                    expeditions.map((item) => (
+                      <tr key={item.id} className="hover:bg-slate-50">
+                        <td className="px-5 py-3">
+                          <div className="font-semibold text-slate-900">{item.title}</div>
+                          <div className="text-xs text-slate-500">
+                            {item.route_name ?? '-'} &middot;{' '}
+                            <span className="font-mono text-slate-400">{item.id}</span>
+                          </div>
                         </td>
-                        {isAdmin && (
-                          <td className="px-5 py-3 text-right">
+                        <td className="px-5 py-3 text-xs text-slate-700">
+                          <div className="font-medium">{item.mountain_name ?? '-'}</div>
+                          <div className="text-slate-400">
+                            {[item.province, item.region].filter(Boolean).join(', ') || '-'}
+                            {item.elevation_m !== null ? ` · ${item.elevation_m} mdpl` : ''}
+                          </div>
+                        </td>
+                        <td className="px-5 py-3 text-xs">
+                          <span
+                            className={`inline-flex rounded-full px-2 py-0.5 font-semibold ${
+                              DIFFICULTY_BADGE_STYLE[item.difficulty] ??
+                              'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {item.difficulty}
+                          </span>
+                          <div className="mt-1 text-slate-500">
+                            {item.duration_days ?? '-'}H{item.duration_nights ?? '-'}M
+                            {item.distance_km !== null ? ` · ${item.distance_km} km` : ''}
+                          </div>
+                        </td>
+                        <td className="px-5 py-3 text-right font-semibold text-slate-900">
+                          {formatIdr(item.base_price_idr)}
+                        </td>
+                        <td className="px-5 py-3 text-xs text-slate-700">
+                          {item.rating_avg !== null ? item.rating_avg.toFixed(1) : '-'}
+                          <div className="text-slate-400">{item.review_count ?? 0} ulasan</div>
+                        </td>
+                        <td className="px-5 py-3">
+                          <span
+                            className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                              TRAIL_BADGE_STYLE[item.trail_status] ??
+                              'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {item.trail_status}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3 text-right">
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => {
-                                setExpId(opt.id);
-                                setSubTab('schedules');
-                              }}
-                              className="rounded-md bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                              onClick={() => openTrailModal(item)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                             >
-                              Buat Jadwal
+                              <Flag className="h-3.5 w-3.5" />
+                              Jalur
                             </button>
-                          </td>
-                        )}
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setExpId(item.id);
+                                  setSubTab('schedules');
+                                }}
+                                className="rounded-md bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                              >
+                                Jadwal
+                              </button>
+                            )}
+                          </div>
+                        </td>
                       </tr>
                     ))}
-                  </tbody>
-                </table>
+                </tbody>
+              </table>
+            </div>
+
+            {!expLoading && expCursor && (
+              <div className="border-t border-slate-100 p-4 text-center">
+                <button
+                  type="button"
+                  disabled={expLoadingMore}
+                  onClick={() => void handleLoadMoreExpeditions()}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {expLoadingMore ? 'Memuat...' : 'Muat Lebih Banyak'}
+                </button>
               </div>
+            )}
+          </div>
+
+          {expShowRaw && (
+            <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-900 shadow-xs">
+              <div className="border-b border-slate-700 px-4 py-2 font-mono text-xs text-slate-300">
+                Raw JSON — GET /expeditions
+              </div>
+              <pre className="max-h-[55vh] overflow-auto p-4 font-mono text-xs text-slate-100">
+                {expLoading ? 'Memuat...' : JSON.stringify(expeditionsRaw, null, 2)}
+              </pre>
             </div>
           )}
-
-          <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-900 shadow-xs">
-            <div className="border-b border-slate-700 px-4 py-2 font-mono text-xs text-slate-300">
-              Raw JSON — GET /expeditions
-            </div>
-            <pre className="max-h-[55vh] overflow-auto p-4 font-mono text-xs text-slate-100">
-              {expLoading ? 'Memuat...' : JSON.stringify(expeditionsRaw, null, 2)}
-            </pre>
-          </div>
         </div>
       )}
 
@@ -820,9 +1312,10 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
               </button>
             </div>
 
-            <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-              Mengirim field <code>cover_r2_key</code> — pastikan cocok dengan{' '}
-              <code>updateMountainCoverSchema</code> di <code>src/routes/admin.ts</code>.
+            <p className="mb-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+              Format wajib: <code>mountains/covers/&lt;nama&gt;.(jpg|png|webp)</code>. File harus
+              sudah ter-upload di bucket R2 <code>MEDIA</code> (kalau belum, API return{' '}
+              <code>404 FILE_NOT_FOUND</code>). Kosongkan untuk menghapus cover.
             </p>
 
             {coverError && (
@@ -841,14 +1334,14 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
                   type="text"
                   value={coverKeyInput}
                   onChange={(e) => setCoverKeyInput(e.target.value)}
-                  placeholder="mountains/prau/cover.jpg"
+                  placeholder="mountains/covers/prau-cover.jpg"
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-emerald-500"
                 />
               </div>
 
-              {coverKeyInput.trim() && (
+              {isCoverPreviewValid && (
                 <img
-                  src={buildUploadUrl(coverKeyInput.trim()) ?? undefined}
+                  src={buildUploadUrl(trimmedCoverPreview) ?? undefined}
                   alt="Preview cover"
                   className="h-36 w-full rounded-lg border border-slate-200 object-cover"
                 />
@@ -868,6 +1361,100 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
                   className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                 >
                   {coverSaving ? 'Menyimpan...' : 'Simpan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: TRAIL STATUS */}
+      {trailTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Update Status Jalur</h3>
+                <p className="text-xs text-slate-500">{trailTarget.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTrailTarget(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {trailError && (
+              <div className="mb-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{trailError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveTrailStatus} className="space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Status Jalur
+                </label>
+                <select
+                  value={trailStatus}
+                  onChange={(e) => setTrailStatus(e.target.value as TrailStatus)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                >
+                  {TRAIL_STATUS_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Sumber Informasi (2–120 karakter)
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={120}
+                  value={trailSource}
+                  onChange={(e) => setTrailSource(e.target.value)}
+                  placeholder="Basecamp Patak Banteng / BMKG"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Alasan / Catatan (opsional, maks 300 karakter)
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={300}
+                  value={trailReason}
+                  onChange={(e) => setTrailReason(e.target.value)}
+                  placeholder="Contoh: Angin kencang di puncak, pendakian sementara dibatasi."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTrailTarget(null)}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={trailSaving}
+                  className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  {trailSaving ? 'Menyimpan...' : 'Simpan Status'}
                 </button>
               </div>
             </form>
