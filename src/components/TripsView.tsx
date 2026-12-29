@@ -399,10 +399,20 @@ async function handleUploadCoverFile() {
   try {
     const formData = new FormData();
     formData.append('file', coverFile);
-    await apiRequest(`/admin/mountains/${encodeURIComponent(editingMountain.id)}/cover/upload`, {
-      method: 'PUT',
-      body: formData,
-    });
+
+    const uploaded = await apiRequest<{ r2_key: string; url: string }>(
+      '/uploads/media?purpose=mountain_cover',
+      { method: 'POST', body: formData }
+    );
+
+    await apiRequest(
+      `/admin/mountains/${encodeURIComponent(editingMountain.id)}/cover`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ cover_r2_key: uploaded.r2_key }),
+      }
+    );
+
     closeCoverModal();
     setMountainsLoading(true);
     setMountainsError(null);
