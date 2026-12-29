@@ -203,14 +203,15 @@ export async function apiRequestWithMeta<T>(
   options: RequestInit = {},
   retried = false
 ): Promise<ApiResponseWithMeta<T>> {
-  const headers = new Headers(options.headers);
+
   const isFormData = options.body instanceof FormData;
+  const headers = new Headers(options.headers);
 
   if (isFormData) {
-    headers.delete('Content-Type');
-  } else if (options.body && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
+  headers.delete('Content-Type');
+} else if (!headers.has('Content-Type') && options.body !== undefined) {
+  headers.set('Content-Type', 'application/json');
+}
 
   const token = getStoredToken();
   if (token) {
