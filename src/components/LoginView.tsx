@@ -1,6 +1,12 @@
-import { useState, type SubmitEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { AlertCircle, Mountain } from 'lucide-react';
-import { ApiError, apiRequest, setStoredToken } from '../lib/api';
+import {
+  API_BASE_URL,
+  ApiError,
+  apiRequest,
+  setStoredRefreshToken,
+  setStoredToken,
+} from '../lib/api';
 import type { LoginResponse, User } from '../types';
 
 interface LoginViewProps {
@@ -13,7 +19,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  async function handleSubmit(e: SubmitEvent<HTMLFormElement>) {
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
     setLoading(true);
@@ -24,12 +30,30 @@ export function LoginView({ onSuccess }: LoginViewProps) {
         body: JSON.stringify({ email: email.trim(), password }),
       });
 
-      if (res.user.role !== 'admin' && res.user.role !== 'organizer') {
-        setError('Akun ini bukan organizer atau admin.');
+      if (!res || !res.user) {
+        setError('Respons login tidak memuat data pengguna.');
         return;
       }
 
-      setStoredToken(res.token);
+      if (res.user.role !== 'admin' && res.user.role !== 'guide') {
+        setError('Akun ini bukan admin atau guide.');
+        return;
+      }
+
+      const accessToken = res.access_token ?? res.token;
+      if (!accessToken || typeof accessToken !== 'string') {
+        console.error('[LoginView] Key respons login:', Object.keys(res));
+        setError(
+          'Respons login tidak memuat access_token atau token. Cek createSessionTokens() di opentrip-api.'
+        );
+        return;
+      }
+
+      setStoredToken(accessToken);
+      if (res.refresh_token) {
+        setStoredRefreshToken(res.refresh_token);
+      }
+
       onSuccess(res.user);
     } catch (err) {
       if (err instanceof ApiError) {
@@ -38,7 +62,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
         console.error('[LoginView]', err);
         setError(
           err instanceof Error
-            ? `Gagal memproses respons API: ${err.message}`
+            ? `Gagal terhubung ke API: ${err.message}`
             : 'Tidak dapat terhubung ke opentrip-api.'
         );
       }
@@ -56,7 +80,9 @@ export function LoginView({ onSuccess }: LoginViewProps) {
           </div>
           <div>
             <h1 className="text-xl font-bold text-slate-900">OpenTrip Admin</h1>
-            <p className="text-xs text-slate-500">Panel manajemen trip &amp; verifikasi booking</p>
+            <p className="text-xs text-slate-500">
+              Panel operasional ekspedisi, jadwal &amp; audit
+            </p>
           </div>
         </div>
 
@@ -80,7 +106,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
-              placeholder="@email.com"
+              placeholder="admin@domain.com"
             />
           </div>
 
@@ -110,6 +136,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
         </form>
 
         <p className="mt-6 truncate border-t border-slate-100 pt-4 text-center text-xs text-slate-400">
+          API: {API_BASE_URL}
         </p>
       </div>
     </div>

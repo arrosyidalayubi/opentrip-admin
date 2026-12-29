@@ -1,78 +1,66 @@
-export type UserRole = 'user' | 'organizer' | 'admin';
-
-export type TripStatus = 'draft' | 'open' | 'full' | 'completed' | 'cancelled';
-
-export type BookingStatus = 'pending' | 'paid' | 'cancelled' | 'expired';
+export type UserRole = 'hiker' | 'guide' | 'admin';
 
 export interface User {
   id: string;
-  name: string;
+  full_name: string;
   email: string;
-  phone: string | null;
+  phone_e164: string | null;
   role: UserRole;
+  city: string | null;
+  avatar_r2_key?: string | null;
+  email_verified_at?: string | null;
   created_at?: string;
+  updated_at?: string;
 }
 
 export interface LoginResponse {
-  token: string;
   user: User;
+  access_token?: string;
+  refresh_token?: string;
+  token?: string;
+  token_type?: string;
+  expires_in?: number;
 }
 
-export interface AdminStats {
-  trips: {
-    total_trips: number | null;
-    open_trips: number | null;
-    total_seats_booked: number | null;
-  } | null;
-  bookings: {
-    pending_bookings: number | null;
-    paid_bookings: number | null;
-    revenue_paid_idr: number | null;
-  } | null;
+export interface MeResponse {
+  user?: User;
+  profile?: User;
+  id?: string;
+  full_name?: string;
+  email?: string;
+  phone_e164?: string | null;
+  role?: UserRole;
+  city?: string | null;
+  avatar_r2_key?: string | null;
+  email_verified_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
-export interface Trip {
-  id: string;
-  organizer_id: string;
-  title: string;
-  slug: string;
-  destination: string;
-  meeting_point: string | null;
-  start_date: string;
-  end_date: string;
-  price_idr: number;
-  quota_total: number;
-  quota_booked: number;
-  quota_left: number;
-  status: TripStatus;
-  cover_image_key: string | null;
-  updated_at: string;
-  organizer_name: string;
+export interface RevenueByOrderType {
+  tx_count: number;
+  total_idr: number;
 }
 
-export interface Booking {
-  id: string;
-  booking_code: string;
-  trip_id: string;
-  seats: number;
-  total_price_idr: number;
-  status: BookingStatus;
-  payment_proof_key: string | null;
-  created_at: string;
-  user_name: string;
-  user_email: string;
-  user_phone: string | null;
-  trip_title: string;
-  start_date: string;
+export interface AdminOverview {
+  currency: string;
+  published_expeditions: number;
+  open_schedules: number;
+  pending_reschedule_requests: number;
+  bookings_by_status: Record<string, number>;
+  revenue: {
+    gross_paid_idr: number;
+    by_order_type: Record<string, RevenueByOrderType>;
+  };
 }
 
 export interface AuditLog {
   id: string;
+  actor_user_id: string | null;
   action: string;
   entity_type: string;
-  entity_id: string | null;
+  entity_id: string;
   metadata_json: string | null;
+  ip_address: string | null;
   created_at: string;
-  actor_name: string | null;
-  actor_email: string | null;
 }

@@ -1,5 +1,5 @@
 const TOKEN_KEY = 'opentrip_admin_token';
-
+const REFRESH_TOKEN_KEY = 'opentrip_admin_refresh_token';
 const DEFAULT_API_BASE_URL = 'https://opentrip.arrosyid.my.id/api/v1';
 
 const rawEnv = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
@@ -9,7 +9,15 @@ export const API_BASE_URL = cleaned.endsWith('/api/v1')
   ? cleaned
   : `${cleaned}/api/v1`;
 
-type ErrorDetails = Record<string, string[] | undefined>;
+export type ErrorDetails = Record<string, string[] | undefined>;
+
+export interface ApiMeta {
+  server_time?: string;
+  request_id?: string;
+  next_cursor?: string | null;
+  limit?: number;
+  [key: string]: unknown;
+}
 
 interface ApiErrorPayload {
   code?: string;
@@ -20,13 +28,14 @@ interface ApiErrorPayload {
 interface ApiEnvelope<T> {
   success: boolean;
   data: T;
-  meta?: {
-    server_time?: string;
-    request_id?: string;
-    [key: string]: unknown;
-  };
+  meta?: ApiMeta;
   error?: ApiErrorPayload | string | null;
   details?: ErrorDetails;
+}
+
+export interface ApiResponseWithMeta<T> {
+  data: T;
+  meta?: ApiMeta;
 }
 
 export class ApiError extends Error {
@@ -56,13 +65,25 @@ export function getStoredToken(): string | null {
 
 export function setStoredToken(token: string): void {
   if (!token || token === 'undefined' || token === 'null') {
-    throw new Error('Token login tidak ditemukan di respons API.');
+    throw new Error('Token akses tidak valid atau kosong.');
   }
   sessionStorage.setItem(TOKEN_KEY, token);
 }
 
+export function getStoredRefreshToken(): string | null {
+  const value = sessionStorage.getItem(REFRESH_TOKEN_KEY);
+  if (!value || value === 'undefined' || value === 'null') return null;
+  return value;
+}
+
+export function setStoredRefreshToken(token: string): void {
+  if (!token || token === 'undefined' || token === 'null') return;
+  sessionStorage.setItem(REFRESH_TOKEN_KEY, token);
+}
+
 export function clearStoredToken(): void {
   sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(REFRESH_TOKEN_KEY);
 }
 
 function parseError(
@@ -98,10 +119,10 @@ function parseError(
   return { message: `Permintaan gagal (${status})` };
 }
 
-export async function apiRequest<T>(
+export async function apiRequestWithMeta<T>(
   path: string,
   options: RequestInit = {}
-): Promise<T> {
+): Promise<ApiResponseWithMeta<T>> {
   const headers = new Headers(options.headers);
   const token = getStoredToken();
 
@@ -116,6 +137,10 @@ export async function apiRequest<T>(
     ...options,
     headers,
   });
+
+  if (res.status === 204) {
+    return { data: undefined as T };
+  }
 
   const payload = (await res.json().catch(() => null)) as unknown;
 
@@ -135,8 +160,16 @@ export async function apiRequest<T>(
       const { message, code, details } = parseError(payload, res.status);
       throw new ApiError(message, res.status, details, code);
     }
-    return env.data;
+    return { data: env.data, meta: env.meta };
   }
 
-  return payload as T;
+  return { data: payload as T };
+}
+
+export async function apiRequest<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const { data } = await apiRequestWithMeta<T>(path, options);
+  return data;
 }

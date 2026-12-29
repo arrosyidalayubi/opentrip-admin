@@ -1,17 +1,48 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
-import { formatDate, formatIdr } from '../lib/format';
-import type { AdminStats, Booking } from '../types';
+import { formatIdr } from '../lib/format';
+import type { AdminOverview } from '../types';
 
 interface DashboardViewProps {
   onGoBookings: () => void;
+  onGoAudit: () => void;
   onUnauthorized: () => void;
 }
 
-export function DashboardView({ onGoBookings, onUnauthorized }: DashboardViewProps) {
-  const [stats, setStats] = useState<AdminStats | null>(null);
-  const [pendingList, setPendingList] = useState<Booking[]>([]);
+const BOOKING_STATUS_META: Record<string, { label: string; style: string }> = {
+  pending_payment: {
+    label: 'Menunggu Pembayaran',
+    style: 'bg-amber-50 text-amber-700',
+  },
+  confirmed: {
+    label: 'Terkonfirmasi',
+    style: 'bg-emerald-50 text-emerald-700',
+  },
+  active: {
+    label: 'Sedang Berjalan',
+    style: 'bg-sky-50 text-sky-700',
+  },
+  completed: {
+    label: 'Selesai',
+    style: 'bg-blue-50 text-blue-700',
+  },
+  cancelled: {
+    label: 'Dibatalkan',
+    style: 'bg-red-50 text-red-700',
+  },
+  expired: {
+    label: 'Kedaluwarsa',
+    style: 'bg-slate-100 text-slate-600',
+  },
+};
+
+export function DashboardView({
+  onGoBookings,
+  onGoAudit,
+  onUnauthorized,
+}: DashboardViewProps) {
+  const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -19,14 +50,9 @@ export function DashboardView({ onGoBookings, onUnauthorized }: DashboardViewPro
   useEffect(() => {
     let active = true;
 
-    Promise.all([
-      apiRequest<{ data: AdminStats }>('/admin/stats'),
-      apiRequest<{ data: Booking[] }>('/admin/bookings?status=pending'),
-    ])
-      .then(([statsRes, pendingRes]) => {
-        if (!active) return;
-        setStats(statsRes.data);
-        setPendingList(pendingRes.data.slice(0, 5));
+    apiRequest<AdminOverview>('/admin/overview')
+      .then((res) => {
+        if (active) setOverview(res);
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -34,7 +60,7 @@ export function DashboardView({ onGoBookings, onUnauthorized }: DashboardViewPro
           onUnauthorized();
           return;
         }
-        setError(err instanceof Error ? err.message : 'Gagal memuat ringkasan');
+        setError(err instanceof Error ? err.message : 'Gagal memuat ringkasan admin');
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -51,26 +77,30 @@ export function DashboardView({ onGoBookings, onUnauthorized }: DashboardViewPro
     setRefreshKey((k) => k + 1);
   }
 
+  const bookingEntries = Object.entries(overview?.bookings_by_status ?? {});
+  const revenueEntries = Object.entries(overview?.revenue?.by_order_type ?? {});
+  const totalBookings = bookingEntries.reduce((acc, [, count]) => acc + count, 0);
+
   const cards = [
     {
-      label: 'Total Trip / Open',
-      value: `${stats?.trips?.total_trips ?? 0} / ${stats?.trips?.open_trips ?? 0}`,
-      sub: 'Trip terdaftar & aktif',
+      label: 'Ekspedisi Published',
+      value: String(overview?.published_expeditions ?? 0),
+      sub: 'Expedition aktif di katalog',
     },
     {
-      label: 'Kursi Terpesan',
-      value: String(stats?.trips?.total_seats_booked ?? 0),
-      sub: 'Total kursi aktif',
+      label: 'Jadwal Dibuka',
+      value: String(overview?.open_schedules ?? 0),
+      sub: 'Status open & belum melewati deadline',
     },
     {
-      label: 'Menunggu Verifikasi',
-      value: String(stats?.bookings?.pending_bookings ?? 0),
-      sub: `Booking lunas: ${stats?.bookings?.paid_bookings ?? 0}`,
+      label: 'Reschedule Pending',
+      value: String(overview?.pending_reschedule_requests ?? 0),
+      sub: `Total booking tercatat: ${totalBookings}`,
     },
     {
-      label: 'Omzet Lunas (Paid)',
-      value: formatIdr(stats?.bookings?.revenue_paid_idr ?? 0),
-      sub: 'Akumulasi status paid',
+      label: `Omzet Lunas (${overview?.currency ?? 'IDR'})`,
+      value: formatIdr(overview?.revenue?.gross_paid_idr ?? 0),
+      sub: 'Akumulasi payment_orders berstatus paid',
     },
   ];
 
@@ -79,7 +109,9 @@ export function DashboardView({ onGoBookings, onUnauthorized }: DashboardViewPro
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-slate-900">Ringkasan</h2>
-          <p className="text-sm text-slate-500">Pantau performa paket trip dan antrean pembayaran</p>
+          <p className="text-sm text-slate-500">
+            Data live dari <code>/api/v1/admin/overview</code>
+          </p>
         </div>
         <button
           type="button"
@@ -116,58 +148,126 @@ export function DashboardView({ onGoBookings, onUnauthorized }: DashboardViewPro
         ))}
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-          <h3 className="text-sm font-semibold text-slate-900">Booking Pending Terbaru</h3>
-          <button
-            type="button"
-            onClick={onGoBookings}
-            className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
-          >
-            Lihat semua &rarr;
-          </button>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
+          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+            <h3 className="text-sm font-semibold text-slate-900">Booking per Status</h3>
+            <button
+              type="button"
+              onClick={onGoBookings}
+              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
+            >
+              Operasional &rarr;
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs font-medium text-slate-500 uppercase">
+                <tr>
+                  <th className="px-5 py-3">Status</th>
+                  <th className="px-5 py-3 text-right">Jumlah</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loading && (
+                  <tr>
+                    <td colSpan={2} className="px-5 py-8 text-center text-slate-500">
+                      Memuat ringkasan...
+                    </td>
+                  </tr>
+                )}
+                {!loading && bookingEntries.length === 0 && (
+                  <tr>
+                    <td colSpan={2} className="px-5 py-8 text-center text-slate-500">
+                      Belum ada booking di database.
+                    </td>
+                  </tr>
+                )}
+                {!loading &&
+                  bookingEntries.map(([status, count]) => {
+                    const meta = BOOKING_STATUS_META[status] ?? {
+                      label: status,
+                      style: 'bg-slate-100 text-slate-700',
+                    };
+                    return (
+                      <tr key={status} className="hover:bg-slate-50">
+                        <td className="px-5 py-3">
+                          <span
+                            className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${meta.style}`}
+                          >
+                            {meta.label}
+                          </span>
+                          <span className="ml-2 font-mono text-xs text-slate-400">
+                            {status}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3 text-right font-semibold text-slate-900">
+                          {count}
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-160 text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-medium text-slate-500 uppercase">
-              <tr>
-                <th className="px-5 py-3">Kode</th>
-                <th className="px-5 py-3">Pemesan</th>
-                <th className="px-5 py-3">Trip</th>
-                <th className="px-5 py-3">Kursi</th>
-                <th className="px-5 py-3 text-right">Total</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {!loading && pendingList.length === 0 && (
+        <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
+          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Pendapatan per Jenis Order
+            </h3>
+            <button
+              type="button"
+              onClick={onGoAudit}
+              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
+            >
+              Audit Log &rarr;
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs font-medium text-slate-500 uppercase">
                 <tr>
-                  <td colSpan={5} className="px-5 py-8 text-center text-slate-500">
-                    Tidak ada booking pending saat ini.
-                  </td>
+                  <th className="px-5 py-3">Jenis Order</th>
+                  <th className="px-5 py-3 text-right">Transaksi</th>
+                  <th className="px-5 py-3 text-right">Total</th>
                 </tr>
-              )}
-              {pendingList.map((b) => (
-                <tr key={b.id} className="hover:bg-slate-50">
-                  <td className="px-5 py-3 font-mono text-xs font-semibold text-slate-800">
-                    {b.booking_code}
-                  </td>
-                  <td className="px-5 py-3">
-                    <div className="font-medium text-slate-900">{b.user_name}</div>
-                    <div className="text-xs text-slate-500">{b.user_email}</div>
-                  </td>
-                  <td className="px-5 py-3">
-                    <div className="text-slate-800">{b.trip_title}</div>
-                    <div className="text-xs text-slate-500">{formatDate(b.start_date)}</div>
-                  </td>
-                  <td className="px-5 py-3 text-slate-700">{b.seats}</td>
-                  <td className="px-5 py-3 text-right font-semibold text-slate-900">
-                    {formatIdr(b.total_price_idr)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loading && (
+                  <tr>
+                    <td colSpan={3} className="px-5 py-8 text-center text-slate-500">
+                      Memuat pendapatan...
+                    </td>
+                  </tr>
+                )}
+                {!loading && revenueEntries.length === 0 && (
+                  <tr>
+                    <td colSpan={3} className="px-5 py-8 text-center text-slate-500">
+                      Belum ada transaksi paid di <code>payment_orders</code>.
+                    </td>
+                  </tr>
+                )}
+                {!loading &&
+                  revenueEntries.map(([orderType, info]) => (
+                    <tr key={orderType} className="hover:bg-slate-50">
+                      <td className="px-5 py-3 font-mono text-xs font-semibold text-slate-800">
+                        {orderType}
+                      </td>
+                      <td className="px-5 py-3 text-right text-slate-700">
+                        {info.tx_count}
+                      </td>
+                      <td className="px-5 py-3 text-right font-semibold text-slate-900">
+                        {formatIdr(info.total_idr)}
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>
