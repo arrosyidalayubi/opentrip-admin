@@ -1,4 +1,5 @@
 export type UserRole = 'hiker' | 'guide' | 'admin';
+export type UserStatusFilter = 'all' | 'active' | 'inactive' | 'deleted';
 
 export interface User {
   id: string;
@@ -106,6 +107,75 @@ export interface CreateMountainPayload {
   longitude: number;
   description: string;
   cover_r2_key?: string | null;
+}
+
+export interface AdminUserItem {
+  id: string;
+  full_name: string;
+  email: string;
+  phone_e164: string | null;
+  role: UserRole;
+  is_active: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+  deleted_at: string | null;
+  guide_id: string | null;
+  guide_name: string | null;
+  booking_count: number;
+}
+
+export interface AdminUserStats {
+  total_users: number;
+  hikers: number;
+  guides: number;
+  admins: number;
+  active_users: number;
+  inactive_users: number;
+}
+
+export interface AdminUserListResponse {
+  items: AdminUserItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  stats: AdminUserStats;
+}
+
+export interface AdminUserBookingRow {
+  id: string;
+  booking_code: string;
+  status: string;
+  participant_count: number;
+  checked_in_at: string | null;
+  created_at: string | null;
+  start_date: string;
+  end_date: string;
+  expedition_title: string;
+}
+
+export interface AdminUserAuditRow {
+  id: string;
+  actor_user_id: string | null;
+  actor_name: string | null;
+  action: string;
+  metadata_json: string | null;
+  ip_address: string | null;
+  created_at: string;
+}
+
+export interface AdminUserDetailResponse {
+  user: AdminUserItem;
+  booking_summary: Record<string, number>;
+  recent_bookings: AdminUserBookingRow[];
+  recent_audit_logs: AdminUserAuditRow[];
+}
+
+export interface GuideOption {
+  id: string;
+  display_name: string;
+  user_id: string | null;
+  linked_user_name: string | null;
+  linked_user_email: string | null;
 }
 
 export type UpdateMountainPayload = Partial<CreateMountainPayload>;
@@ -480,19 +550,6 @@ export interface CreateGuidePayload {
 }
 
 export type UpdateGuidePayload = Partial<CreateGuidePayload>;
-
-export interface AdminUserItem {
-  id: string;
-  full_name: string;
-  email: string;
-  phone_e164: string | null;
-  role: UserRole;
-  city: string | null;
-  is_active: boolean;
-  email_verified_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
 
 export type RescheduleStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
 

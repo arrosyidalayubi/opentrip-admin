@@ -6,6 +6,7 @@ import {
   Mountain,
   ShieldAlert,
   Ticket,
+  Users
 } from 'lucide-react';
 import { AuditLogsView } from './components/AuditLogsView';
 import { BookingsView } from './components/BookingsView';
@@ -14,8 +15,9 @@ import { LoginView } from './components/LoginView';
 import { TripsView } from './components/TripsView';
 import { apiRequest, clearStoredToken, getStoredToken } from './lib/api';
 import type { MeResponse, User } from './types';
+import { UsersView } from './components/UsersView';
 
-type TabKey = 'dashboard' | 'trips' | 'bookings' | 'audit';
+type TabKey = 'dashboard' | 'trips' | 'bookings' | 'users' | 'audit';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -90,8 +92,13 @@ export function App() {
     { key: 'trips', label: 'Ekspedisi & Jadwal', icon: Map },
     { key: 'bookings', label: 'Operasional', icon: Ticket },
     ...(user.role === 'admin'
+  ? [{ key: 'users' as TabKey, label: 'Pengguna', icon: Users }]
+  : []),
+    ...(user.role === 'admin'
+      
       ? [{ key: 'audit' as TabKey, label: 'Audit Log', icon: ShieldAlert }]
       : []),
+    
   ];
 
   return (
@@ -162,6 +169,13 @@ export function App() {
         )}
         {tab === 'bookings' && (
           <BookingsView role={user.role} onUnauthorized={handleForceLogout} />
+        )}
+        {tab === 'users' && user.role === 'admin' && (
+          <UsersView
+            currentUserId={user.id}
+            role={user.role}
+            onUnauthorized={handleForceLogout}
+          />
         )}
         {tab === 'audit' && user.role === 'admin' && (
           <AuditLogsView onUnauthorized={handleForceLogout} />
