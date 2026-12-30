@@ -174,8 +174,10 @@ export interface GuideOption {
   id: string;
   display_name: string;
   user_id: string | null;
-  linked_user_name: string | null;
-  linked_user_email: string | null;
+  is_active?: boolean;
+  user_full_name?: string | null;
+  user_email?: string | null;
+  user_role?: UserRole | null;
 }
 
 export type UpdateMountainPayload = Partial<CreateMountainPayload>;

@@ -881,15 +881,17 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
                           <option value="">Pilih profil pemandu...</option>
                           {guides.map((g) => {
                             const takenByOther = Boolean(g.user_id && g.user_id !== targetUser.id);
+                            const inactiveLabel = g.is_active === false ? ' [nonaktif]' : '';
+                            const ownerLabel = g.user_full_name ?? g.user_email ?? g.user_id;
+
                             return (
-                              <option key={g.id} value={g.id} disabled={takenByOther}>
+                                <option key={g.id} value={g.id} disabled={takenByOther}>
                                 {g.display_name}
-                                {takenByOther
-                                  ? ` (dipakai: ${g.linked_user_name ?? g.user_id})`
-                                  : ''}
-                              </option>
+                                {inactiveLabel}
+                                {takenByOther ? ` (dipakai: ${ownerLabel})` : ''}
+                                </option>
                             );
-                          })}
+                            })}
                         </select>
                         <button
                           type="button"
