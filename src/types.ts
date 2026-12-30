@@ -184,6 +184,25 @@ export interface AdminUserDetailResponse {
   recent_audit_logs: AdminUserAuditRow[];
 }
 
+export interface AdminGuideItem {
+  id: string;
+  user_id: string | null;
+  display_name: string;
+  nickname: string | null;
+  phone_e164: string;
+  certification: string | null;
+  experience_years: number;
+  tip_qris_payload: string | null;
+  tip_bank_info: string | null;
+  avatar_r2_key: string | null;
+  is_active: boolean;
+  user_email: string | null;
+  user_full_name: string | null;
+  user_role: UserRole | null;
+}
+
+
+
 export interface GuideOption {
   id: string;
   display_name: string;
@@ -558,11 +577,11 @@ export interface CreateGuidePayload {
   nickname?: string | null;
   phone_e164: string;
   certification?: string | null;
-  experience_years: number;
+  experience_years?: number;
   tip_qris_payload?: string | null;
   tip_bank_info?: string | null;
   avatar_r2_key?: string | null;
-  is_active: boolean;
+  is_active?: boolean;
 }
 
 export type UpdateGuidePayload = Partial<CreateGuidePayload>;

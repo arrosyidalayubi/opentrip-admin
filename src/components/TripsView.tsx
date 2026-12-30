@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  BadgeCheck,
   Calendar,
   ClipboardList,
   Database,
@@ -17,6 +18,7 @@ import { ExpeditionsTab } from './ExpeditionsTab';
 import { MountainsTab } from './MountainsTab';
 import { SchedulesTab } from './SchedulesTab';
 import { GearsTab } from './GearsTab';
+import { GuidesTab } from './GuidesTab';
 import { GlobalBookingsTab } from './GlobalBookingsTab';
 
 interface TripsViewProps {
@@ -24,7 +26,13 @@ interface TripsViewProps {
   onUnauthorized: () => void;
 }
 
-type SubTab = 'mountains' | 'expeditions' | 'schedules' | 'gears' | 'bookings';
+type SubTab =
+  | 'mountains'
+  | 'expeditions'
+  | 'schedules'
+  | 'gears'
+  | 'guides'
+  | 'bookings';
 
 export function TripsView({ role, onUnauthorized }: TripsViewProps) {
   const isAdmin = role === 'admin';
@@ -100,7 +108,7 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
       <div>
         <h2 className="text-xl font-bold text-slate-900">Ekspedisi &amp; Jadwal</h2>
         <p className="text-sm text-slate-500">
-          Kelola data gunung, paket ekspedisi, jadwal keberangkatan, gear, dan booking
+          Kelola data gunung, paket ekspedisi, jadwal keberangkatan, gear, pemandu, dan booking
         </p>
       </div>
 
@@ -155,6 +163,20 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
           <Package className="h-4 w-4" />
           Katalog Gear
         </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setSubTab('guides')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition ${
+              subTab === 'guides'
+                ? 'bg-emerald-600 text-white'
+                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <BadgeCheck className="h-4 w-4" />
+            Pemandu
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setSubTab('bookings')}
@@ -202,6 +224,10 @@ export function TripsView({ role, onUnauthorized }: TripsViewProps) {
           expeditions={expeditions}
           onUnauthorized={onUnauthorized}
         />
+      )}
+
+      {subTab === 'guides' && isAdmin && (
+        <GuidesTab role={role} onUnauthorized={onUnauthorized} />
       )}
 
       {subTab === 'bookings' && (
