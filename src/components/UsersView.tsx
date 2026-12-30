@@ -1,13 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  BadgeCheck,
   CheckCircle2,
   Copy,
-  Link2,
   RefreshCw,
   Search,
   Shield,
-  Unlink,
   UserCheck,
   UserCog,
   UserX,
@@ -20,8 +19,7 @@ import type {
   AdminUserDetailResponse,
   AdminUserItem,
   AdminUserListResponse,
-  AdminUserStats,
-  GuideOption,
+  AdminUserUpdateResponse,
   UserRole,
   UserStatusFilter,
 } from '../types';
@@ -32,15 +30,25 @@ interface UsersViewProps {
   onUnauthorized: () => void;
 }
 
-const PAGE_LIMIT = 20;
+interface StatsDisplay {
+  total_users: number | null;
+  hikers: number | null;
+  guides: number | null;
+  admins: number | null;
+  active_users: number | null;
+  inactive_users: number | null;
+}
 
-const EMPTY_STATS: AdminUserStats = {
-  total_users: 0,
-  hikers: 0,
-  guides: 0,
-  admins: 0,
-  active_users: 0,
-  inactive_users: 0,
+const PAGE_LIMIT = 20;
+const PHONE_E164_REGEX = /^\+[1-9][0-9]{6,15}$/;
+
+const EMPTY_STATS: StatsDisplay = {
+  total_users: null,
+  hikers: null,
+  guides: null,
+  admins: null,
+  active_users: null,
+  inactive_users: null,
 };
 
 const ROLE_BADGE: Record<UserRole, string> = {
@@ -57,6 +65,41 @@ const BOOKING_STATUS_BADGE: Record<string, string> = {
   cancelled: 'bg-red-50 text-red-700',
   expired: 'bg-red-50 text-red-700',
 };
+
+function fmtStat(value: number | null): string {
+  return value === null ? '—' : String(value);
+}
+
+function resolveStats(
+  res: AdminUserListResponse,
+  isUnfilteredComplete: boolean
+): StatsDisplay {
+  if (res.stats) {
+    return {
+      total_users: res.stats.total_users,
+      hikers: res.stats.hikers,
+      guides: res.stats.guides,
+      admins: res.stats.admins,
+      active_users: res.stats.active_users,
+      inactive_users: res.stats.inactive_users,
+    };
+  }
+
+  if (isUnfilteredComplete) {
+    const items = Array.isArray(res.items) ? res.items : [];
+    const nonDeleted = items.filter((u) => !u.deleted_at);
+    return {
+      total_users: nonDeleted.length,
+      active_users: nonDeleted.filter((u) => u.is_active).length,
+      hikers: nonDeleted.filter((u) => u.role === 'hiker').length,
+      guides: nonDeleted.filter((u) => u.role === 'guide').length,
+      admins: nonDeleted.filter((u) => u.role === 'admin').length,
+      inactive_users: nonDeleted.filter((u) => !u.is_active).length,
+    };
+  }
+
+  return EMPTY_STATS;
+}
 
 function formatApiError(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
@@ -92,6 +135,16 @@ function summarizeAuditMetadata(raw: string | null): string {
         );
       }
     }
+    if (obj.guide_action === 'created') {
+      parts.push(`profil guide dibuat (${String(obj.guide_id ?? '-')})`);
+    } else if (obj.guide_action === 'reactivated') {
+      parts.push('profil guide diaktifkan ulang');
+    } else if (obj.guide_action === 'deactivated') {
+      parts.push('profil guide dinonaktifkan');
+    }
+    if (obj.sessions_revoked === true) {
+      parts.push('sesi login dicabut');
+    }
     if (typeof obj.reason === 'string' && obj.reason.trim()) {
       parts.push(`alasan: "${obj.reason.trim()}"`);
     }
@@ -114,14 +167,13 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
 
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [total, setTotal] = useState(0);
-  const [stats, setStats] = useState<AdminUserStats>(EMPTY_STATS);
+  const [stats, setStats] = useState<StatsDisplay>(EMPTY_STATS);
   const [loading, setLoading] = useState(isAdmin);
   const [error, setError] = useState<string | null>(null);
 
-  // Detail & management modal state
+  // Detail modal state
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AdminUserDetailResponse | null>(null);
-  const [guides, setGuides] = useState<GuideOption[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailSuccess, setDetailSuccess] = useState<string | null>(null);
@@ -131,11 +183,8 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
   const [draftRole, setDraftRole] = useState<UserRole>('hiker');
   const [draftActive, setDraftActive] = useState(true);
   const [draftReason, setDraftReason] = useState('');
+  const [draftGuidePhone, setDraftGuidePhone] = useState('');
   const [savingUser, setSavingUser] = useState(false);
-
-  // Guide linking state
-  const [selectedGuideId, setSelectedGuideId] = useState('');
-  const [guideBusy, setGuideBusy] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
 
   useEffect(() => {
@@ -153,9 +202,18 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
     apiRequest<AdminUserListResponse>(`/admin/users?${params.toString()}`)
       .then((res) => {
         if (!active) return;
-        setUsers(Array.isArray(res.items) ? res.items : []);
-        setTotal(typeof res.total === 'number' ? res.total : 0);
-        setStats(res.stats ?? EMPTY_STATS);
+        const items = Array.isArray(res.items) ? res.items : [];
+        const totalCount = typeof res.total === 'number' ? res.total : 0;
+        const isUnfilteredComplete =
+          !appliedSearch &&
+          !roleFilter &&
+          statusFilter === 'all' &&
+          offset === 0 &&
+          items.length === totalCount;
+
+        setUsers(items);
+        setTotal(totalCount);
+        setStats(resolveStats(res, isUnfilteredComplete));
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -178,18 +236,13 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
     if (!isAdmin || !selectedUserId) return;
     let active = true;
 
-    Promise.all([
-      apiRequest<AdminUserDetailResponse>(`/admin/users/${encodeURIComponent(selectedUserId)}`),
-      apiRequest<GuideOption[]>('/admin/guides'),
-    ])
-      .then(([userDetail, guideList]) => {
+    apiRequest<AdminUserDetailResponse>(`/admin/users/${encodeURIComponent(selectedUserId)}`)
+      .then((userDetail) => {
         if (!active) return;
         setDetail(userDetail);
         setDraftRole(userDetail.user.role);
         setDraftActive(userDetail.user.is_active);
-        const safeGuides = Array.isArray(guideList) ? guideList : [];
-        setGuides(safeGuides);
-        setSelectedGuideId(userDetail.user.guide_id ?? '');
+        setDraftGuidePhone('');
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -225,6 +278,7 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
     setDetailError(null);
     setDetailSuccess(null);
     setDraftReason('');
+    setDraftGuidePhone('');
     setCopiedId(false);
     setDetailLoading(true);
     setDetailRefreshKey((k) => k + 1);
@@ -235,6 +289,7 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
     setDetail(null);
     setDetailError(null);
     setDetailSuccess(null);
+    setDraftGuidePhone('');
   }
 
   function handleFilterSubmit(e: FormEvent<HTMLFormElement>) {
@@ -287,6 +342,17 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
       return;
     }
 
+    const needsGuidePhone =
+      draftRole === 'guide' && !target.guide_id && !target.phone_e164;
+    const trimmedGuidePhone = draftGuidePhone.trim();
+
+    if (needsGuidePhone && !PHONE_E164_REGEX.test(trimmedGuidePhone)) {
+      setDetailError(
+        'Akun ini belum memiliki nomor HP. Isi nomor telepon pemandu dalam format E.164 (contoh: +6281234567890) terlebih dahulu.'
+      );
+      return;
+    }
+
     if (roleChanged && draftRole === 'admin') {
       if (
         !window.confirm(
@@ -295,33 +361,75 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
       ) {
         return;
       }
-    }
-    if (activeChanged && !draftActive) {
+    } else if (roleChanged && draftRole === 'guide') {
+      const msg = target.guide_id
+        ? `Ubah ${target.full_name} menjadi GUIDE? Profil pemandu "${target.guide_name ?? target.full_name}" akan diaktifkan kembali.`
+        : `Naikkan ${target.full_name} menjadi GUIDE? Sistem akan otomatis membuat profil pemandu baru menggunakan nama akun ini.`;
+      if (!window.confirm(msg)) {
+        return;
+      }
+    } else if (roleChanged && target.role === 'guide' && draftRole === 'hiker') {
+      const guideNote = target.guide_name
+        ? ` Profil pemandu "${target.guide_name}" akan dinonaktifkan (riwayat ekspedisi tetap aman)`
+        : '';
       if (
         !window.confirm(
-          `Nonaktifkan akun ${target.full_name}? Pengguna tidak bisa login atau mengakses endpoint terlindungi selama nonaktif.`
+          `Turunkan ${target.full_name} menjadi HIKER?${guideNote} dan sesi login aktif akan dicabut.`
         )
       ) {
         return;
       }
     }
 
-    const payload: { role?: UserRole; is_active?: boolean; reason?: string } = {};
+    if (activeChanged && !draftActive) {
+      if (
+        !window.confirm(
+          `Nonaktifkan akun ${target.full_name}? Semua sesi login aktif akan dicabut dan pengguna tidak bisa mengakses aplikasi selama nonaktif.`
+        )
+      ) {
+        return;
+      }
+    }
+
+    const payload: {
+      role?: UserRole;
+      is_active?: boolean;
+      reason?: string;
+      guide_phone_e164?: string;
+    } = {};
     if (roleChanged) payload.role = draftRole;
     if (activeChanged) payload.is_active = draftActive;
     if (draftReason.trim()) payload.reason = draftReason.trim();
+    if (needsGuidePhone) payload.guide_phone_e164 = trimmedGuidePhone;
 
     setSavingUser(true);
     setDetailError(null);
     setDetailSuccess(null);
 
     try {
-      await apiRequest(`/admin/users/${encodeURIComponent(target.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      });
+      const res = await apiRequest<AdminUserUpdateResponse>(
+        `/admin/users/${encodeURIComponent(target.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }
+      );
+
+      const notes: string[] = ['Perubahan akun berhasil disimpan.'];
+      if (res.guide_action === 'created') {
+        notes.push('Profil pemandu baru otomatis dibuat.');
+      } else if (res.guide_action === 'reactivated') {
+        notes.push('Profil pemandu lama diaktifkan kembali.');
+      } else if (res.guide_action === 'deactivated') {
+        notes.push('Profil pemandu dinonaktifkan otomatis.');
+      }
+      if (res.sessions_revoked) {
+        notes.push('Sesi login aktif telah dicabut.');
+      }
+
       setDraftReason('');
-      setDetailSuccess('Perubahan akun berhasil disimpan dan dicatat ke audit log.');
+      setDraftGuidePhone('');
+      setDetailSuccess(notes.join(' '));
       setDetailLoading(true);
       setDetailRefreshKey((k) => k + 1);
       setLoading(true);
@@ -337,76 +445,6 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
     }
   }
 
-  async function handleLinkGuide() {
-    if (!detail || !selectedGuideId) return;
-    const target = detail.user;
-    const guide = guides.find((g) => g.id === selectedGuideId);
-    if (!guide) return;
-
-    if (
-      !window.confirm(
-        `Hubungkan ${target.full_name} ke profil pemandu "${guide.display_name}"? Role hiker akan otomatis naik menjadi guide.`
-      )
-    ) {
-      return;
-    }
-
-    setGuideBusy(true);
-    setDetailError(null);
-    setDetailSuccess(null);
-    try {
-      await apiRequest(`/admin/guides/${encodeURIComponent(guide.id)}/link-user`, {
-        method: 'PATCH',
-        body: JSON.stringify({ user_id: target.id }),
-      });
-      setDetailSuccess(`Berhasil dihubungkan ke profil pemandu ${guide.display_name}.`);
-      setDetailLoading(true);
-      setDetailRefreshKey((k) => k + 1);
-      setLoading(true);
-      setRefreshKey((k) => k + 1);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onUnauthorized();
-        return;
-      }
-      setDetailError(formatApiError(err, 'Gagal menghubungkan profil pemandu'));
-    } finally {
-      setGuideBusy(false);
-    }
-  }
-
-  async function handleUnlinkGuide(guideId: string, guideName: string) {
-    if (
-      !window.confirm(
-        `Lepaskan link profil pemandu "${guideName}" dari akun ini? Role akun tidak otomatis berubah — ubah manual di form jika perlu.`
-      )
-    ) {
-      return;
-    }
-
-    setGuideBusy(true);
-    setDetailError(null);
-    setDetailSuccess(null);
-    try {
-      await apiRequest(`/admin/guides/${encodeURIComponent(guideId)}/link-user`, {
-        method: 'DELETE',
-      });
-      setDetailSuccess(`Link profil pemandu ${guideName} berhasil dilepas.`);
-      setDetailLoading(true);
-      setDetailRefreshKey((k) => k + 1);
-      setLoading(true);
-      setRefreshKey((k) => k + 1);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onUnauthorized();
-        return;
-      }
-      setDetailError(formatApiError(err, 'Gagal melepas link profil pemandu'));
-    } finally {
-      setGuideBusy(false);
-    }
-  }
-
   if (!isAdmin) {
     return (
       <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-700">
@@ -418,6 +456,27 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
   const targetUser = detail?.user ?? null;
   const isSelf = Boolean(targetUser && currentUserId && targetUser.id === currentUserId);
   const isDeleted = Boolean(targetUser?.deleted_at);
+  const showGuideCreateNotice = Boolean(
+    targetUser && !isSelf && !isDeleted && draftRole === 'guide' && !targetUser.guide_id
+  );
+  const showGuideReactivateNotice = Boolean(
+    targetUser &&
+      !isSelf &&
+      !isDeleted &&
+      targetUser.role !== 'guide' &&
+      draftRole === 'guide' &&
+      targetUser.guide_id
+  );
+  const showGuideDeactivateNotice = Boolean(
+    targetUser &&
+      !isSelf &&
+      !isDeleted &&
+      targetUser.role === 'guide' &&
+      draftRole !== 'guide' &&
+      targetUser.guide_id
+  );
+  const needsGuidePhone = Boolean(showGuideCreateNotice && targetUser && !targetUser.phone_e164);
+
   const hasPrev = offset > 0;
   const hasNext = offset + PAGE_LIMIT < total;
 
@@ -426,7 +485,7 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
       <div>
         <h2 className="text-xl font-bold text-slate-900">Manajemen Pengguna</h2>
         <p className="text-sm text-slate-500">
-          Kelola role akun, status aktif, relasi profil pemandu, dan riwayat booking pengguna
+          Kelola role akun, status aktif, profil pemandu otomatis, dan riwayat booking pengguna
         </p>
       </div>
 
@@ -437,15 +496,19 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
             <Users className="h-4 w-4 text-emerald-600" />
             Total Aktif/Terdaftar
           </div>
-          <div className="mt-1.5 text-2xl font-bold text-slate-900">{stats.total_users}</div>
-          <div className="mt-0.5 text-xs text-slate-500">{stats.active_users} aktif</div>
+          <div className="mt-1.5 text-2xl font-bold text-slate-900">
+            {fmtStat(stats.total_users)}
+          </div>
+          <div className="mt-0.5 text-xs text-slate-500">
+            {stats.active_users === null ? 'Menunggu stats API' : `${stats.active_users} aktif`}
+          </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
             <UserCheck className="h-4 w-4 text-slate-600" />
             Hiker
           </div>
-          <div className="mt-1.5 text-2xl font-bold text-slate-900">{stats.hikers}</div>
+          <div className="mt-1.5 text-2xl font-bold text-slate-900">{fmtStat(stats.hikers)}</div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
           <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
@@ -453,7 +516,7 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
             Guide / Admin
           </div>
           <div className="mt-1.5 text-2xl font-bold text-slate-900">
-            {stats.guides} / {stats.admins}
+            {fmtStat(stats.guides)} / {fmtStat(stats.admins)}
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -461,7 +524,9 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
             <UserX className="h-4 w-4 text-red-600" />
             Akun Nonaktif
           </div>
-          <div className="mt-1.5 text-2xl font-bold text-slate-900">{stats.inactive_users}</div>
+          <div className="mt-1.5 text-2xl font-bold text-slate-900">
+            {fmtStat(stats.inactive_users)}
+          </div>
         </div>
       </div>
 
@@ -494,7 +559,7 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
               setOffset(0);
               setRoleFilter(e.target.value);
             }}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
+            className="min-w-36 rounded-lg border border-slate-300 bg-white py-2 pr-8 pl-3 text-sm outline-none focus:border-emerald-500"
           >
             <option value="">Semua role</option>
             <option value="hiker">hiker</option>
@@ -513,7 +578,7 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
               setOffset(0);
               setStatusFilter(e.target.value as UserStatusFilter);
             }}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
+            className="min-w-40 rounded-lg border border-slate-300 bg-white py-2 pr-8 pl-3 text-sm outline-none focus:border-emerald-500"
           >
             <option value="all">Aktif &amp; nonaktif</option>
             <option value="active">Aktif</option>
@@ -603,9 +668,22 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
                             </span>
                           )}
                         </div>
-                        <div className="text-xs text-slate-500">{u.email}</div>
-                        {u.phone_e164 && (
-                          <div className="text-xs text-slate-400">{u.phone_e164}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                          <span>{u.email}</span>
+                          {u.email_verified_at ? (
+                            <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+                              Terverifikasi
+                            </span>
+                          ) : u.email_verified_at === null ? (
+                            <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                              Belum verif
+                            </span>
+                          ) : null}
+                        </div>
+                        {(u.phone_e164 || u.city) && (
+                          <div className="text-xs text-slate-400">
+                            {[u.phone_e164, u.city].filter(Boolean).join(' · ')}
+                          </div>
                         )}
                       </td>
                       <td className="px-5 py-3">
@@ -634,16 +712,29 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
                       </td>
                       <td className="px-5 py-3 text-xs text-slate-700">
                         {u.guide_name ? (
-                          <span className="inline-flex items-center gap-1 font-medium text-sky-700">
-                            <Link2 className="h-3.5 w-3.5" />
-                            {u.guide_name}
-                          </span>
+                          <div className="inline-flex items-center gap-1.5">
+                            <BadgeCheck
+                              className={`h-3.5 w-3.5 ${
+                                u.guide_is_active === false ? 'text-slate-400' : 'text-sky-600'
+                              }`}
+                            />
+                            <span
+                              className={
+                                u.guide_is_active === false
+                                  ? 'text-slate-500'
+                                  : 'font-medium text-sky-700'
+                              }
+                            >
+                              {u.guide_name}
+                              {u.guide_is_active === false ? ' (nonaktif)' : ''}
+                            </span>
+                          </div>
                         ) : (
                           <span className="text-slate-400">-</span>
                         )}
                       </td>
                       <td className="px-5 py-3 text-right font-semibold text-slate-900">
-                        {u.booking_count}
+                        {typeof u.booking_count === 'number' ? u.booking_count : '-'}
                       </td>
                       <td className="px-5 py-3 text-xs text-slate-600">
                         {u.created_at ? formatDateTime(u.created_at) : '-'}
@@ -797,9 +888,7 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
                           onChange={(e) => setDraftRole(e.target.value as UserRole)}
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500 disabled:bg-slate-100 disabled:text-slate-500"
                         >
-                          <option value="hiker" disabled={Boolean(targetUser.guide_id)}>
-                            hiker {targetUser.guide_id ? '(lepas link guide dulu)' : ''}
-                          </option>
+                          <option value="hiker">hiker</option>
                           <option value="guide">guide</option>
                           <option value="admin">admin</option>
                         </select>
@@ -818,6 +907,82 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
                         </label>
                       </div>
                     </div>
+
+                    {showGuideCreateNotice && (
+                      <div className="space-y-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs text-sky-800">
+                        <p>
+                          Saat disimpan, sistem otomatis membuat profil pemandu baru untuk{' '}
+                          <strong>{targetUser.full_name}</strong>
+                          {targetUser.phone_e164
+                            ? ` memakai nomor kontak ${targetUser.phone_e164}.`
+                            : '.'}
+                        </p>
+                        {needsGuidePhone && (
+                          <div>
+                            <label className="mb-1 block text-xs font-semibold text-sky-900">
+                              Nomor HP Profil Pemandu (wajib, format E.164)
+                            </label>
+                            <input
+                              type="tel"
+                              required
+                              disabled={savingUser}
+                              value={draftGuidePhone}
+                              onChange={(e) => setDraftGuidePhone(e.target.value)}
+                              placeholder="+6281234567890"
+                              className="w-full rounded-lg border border-sky-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500"
+                            />
+                            <p className="mt-1 text-[11px] text-sky-700">
+                              Diperlukan karena akun ini belum punya nomor HP dan kolom nomor HP
+                              pemandu wajib diisi. Tidak mengubah nomor login akun.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {showGuideReactivateNotice && (
+                      <p className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
+                        Profil pemandu lama <strong>{targetUser.guide_name}</strong> akan
+                        diaktifkan kembali tanpa membuat profil duplikat.
+                      </p>
+                    )}
+
+                    {showGuideDeactivateNotice && (
+                      <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                        Profil pemandu <strong>{targetUser.guide_name}</strong> akan dinonaktifkan
+                        otomatis (riwayat ekspedisi tetap tersimpan aman).
+                      </p>
+                    )}
+
+                    {/* Info read-only jika user sudah punya profil pemandu */}
+                    {targetUser.guide_id && targetUser.guide_name && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+                        <div className="inline-flex items-center gap-1.5 text-slate-700">
+                          <BadgeCheck
+                            className={`h-4 w-4 ${
+                              targetUser.guide_is_active === false
+                                ? 'text-slate-400'
+                                : 'text-sky-600'
+                            }`}
+                          />
+                          <span>
+                            Profil Pemandu: <strong>{targetUser.guide_name}</strong>
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            ({targetUser.guide_id})
+                          </span>
+                        </div>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                            targetUser.guide_is_active === false
+                              ? 'bg-slate-100 text-slate-600'
+                              : 'bg-sky-50 text-sky-700'
+                          }`}
+                        >
+                          {targetUser.guide_is_active === false ? 'Nonaktif' : 'Aktif'}
+                        </span>
+                      </div>
+                    )}
 
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -843,83 +1008,15 @@ export function UsersView({ currentUserId, role, onUnauthorized }: UsersViewProp
                     </button>
                   </form>
 
-                  {/* Relasi Profil Guide */}
-                  <div className="space-y-3 rounded-xl border border-slate-200 p-4">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                      <Link2 className="h-4 w-4 text-sky-600" />
-                      Relasi Profil Pemandu (Guide)
-                    </div>
-
-                    {targetUser.guide_id && targetUser.guide_name ? (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs">
-                        <div>
-                          <div className="font-semibold text-sky-900">{targetUser.guide_name}</div>
-                          <div className="font-mono text-[11px] text-sky-700">
-                            {targetUser.guide_id}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={guideBusy}
-                          onClick={() =>
-                            void handleUnlinkGuide(targetUser.guide_id!, targetUser.guide_name!)
-                          }
-                          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1.5 font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
-                        >
-                          <Unlink className="h-3.5 w-3.5" />
-                          Lepas Link
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap gap-2">
-                        <select
-                          value={selectedGuideId}
-                          disabled={guideBusy || !targetUser.is_active || isDeleted}
-                          onChange={(e) => setSelectedGuideId(e.target.value)}
-                          className="min-w-52 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500 disabled:bg-slate-100"
-                        >
-                          <option value="">Pilih profil pemandu...</option>
-                          {guides.map((g) => {
-                            const takenByOther = Boolean(g.user_id && g.user_id !== targetUser.id);
-                            const inactiveLabel = g.is_active === false ? ' [nonaktif]' : '';
-                            const ownerLabel = g.user_full_name ?? g.user_email ?? g.user_id;
-
-                            return (
-                                <option key={g.id} value={g.id} disabled={takenByOther}>
-                                {g.display_name}
-                                {inactiveLabel}
-                                {takenByOther ? ` (dipakai: ${ownerLabel})` : ''}
-                                </option>
-                            );
-                            })}
-                        </select>
-                        <button
-                          type="button"
-                          disabled={
-                            guideBusy ||
-                            !selectedGuideId ||
-                            !targetUser.is_active ||
-                            isDeleted
-                          }
-                          onClick={() => void handleLinkGuide()}
-                          className="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-                        >
-                          {guideBusy ? 'Memproses...' : 'Hubungkan Guide'}
-                        </button>
-                      </div>
-                    )}
-                    {!targetUser.guide_id && (!targetUser.is_active || isDeleted) && (
-                      <p className="text-xs text-slate-500">
-                        Aktifkan akun terlebih dahulu sebelum menghubungkan ke profil pemandu.
-                      </p>
-                    )}
-                  </div>
-
                   {/* Ringkasan & Riwayat Booking */}
                   <div className="space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h4 className="text-sm font-semibold text-slate-900">
-                        Riwayat Booking ({targetUser.booking_count})
+                        Riwayat Booking (
+                        {typeof targetUser.booking_count === 'number'
+                          ? targetUser.booking_count
+                          : Object.values(detail.booking_summary ?? {}).reduce((a, b) => a + b, 0)}
+                        )
                       </h4>
                       <div className="flex flex-wrap gap-1.5">
                         {Object.entries(detail.booking_summary).map(([status, cnt]) => (

@@ -115,13 +115,16 @@ export interface AdminUserItem {
   email: string;
   phone_e164: string | null;
   role: UserRole;
+  city?: string | null;
   is_active: boolean;
+  email_verified_at?: string | null;
   created_at: string | null;
   updated_at: string | null;
-  deleted_at: string | null;
-  guide_id: string | null;
-  guide_name: string | null;
-  booking_count: number;
+  deleted_at?: string | null;
+  guide_id?: string | null;
+  guide_name?: string | null;
+  guide_is_active?: boolean | null;
+  booking_count?: number;
 }
 
 export interface AdminUserStats {
@@ -138,7 +141,18 @@ export interface AdminUserListResponse {
   total: number;
   limit: number;
   offset: number;
-  stats: AdminUserStats;
+  stats?: AdminUserStats;
+}
+
+export interface AdminUserUpdateResponse {
+  id: string;
+  role: UserRole;
+  is_active: boolean;
+  guide_id: string | null;
+  guide_action: 'created' | 'reactivated' | 'deactivated' | 'none';
+  sessions_revoked: boolean;
+  updated_at?: string;
+  unchanged: boolean;
 }
 
 export interface AdminUserBookingRow {
