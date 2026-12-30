@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Battery,
@@ -96,18 +96,22 @@ function parseManifestPayload(raw: unknown): ManifestParsed {
   }
 
   const schedule = isRecord(raw.schedule) ? raw.schedule : null;
-  const rawBookings = Array.isArray(raw.bookings)
-    ? raw.bookings
-    : Array.isArray(raw.items)
-      ? raw.items
-      : [];
-  const rawGears = Array.isArray(raw.gear_summary)
-    ? raw.gear_summary
-    : Array.isArray(raw.gearSummary)
-      ? raw.gearSummary
-      : Array.isArray(raw.gears)
-        ? raw.gears
+  const rawBookings = Array.isArray(raw.manifest)
+    ? raw.manifest
+    : Array.isArray(raw.bookings)
+      ? raw.bookings
+      : Array.isArray(raw.items)
+        ? raw.items
         : [];
+  const rawGears = Array.isArray(raw.gear_prep_summary)
+    ? raw.gear_prep_summary
+    : Array.isArray(raw.gear_summary)
+      ? raw.gear_summary
+      : Array.isArray(raw.gearSummary)
+        ? raw.gearSummary
+        : Array.isArray(raw.gears)
+          ? raw.gears
+          : [];
 
   const bookings: ManifestBookingRow[] = rawBookings.filter(isRecord).map((b) => {
     const rawParticipants = Array.isArray(b.participants) ? b.participants : [];
@@ -531,9 +535,7 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
                             {formatDateTime(item.created_at)}
                           </div>
                         </td>
-                        <td className="px-5 py-3 font-medium text-slate-800">
-                          {item.user_name}
-                        </td>
+                        <td className="px-5 py-3 font-medium text-slate-800">{item.user_name}</td>
                         <td className="px-5 py-3 text-xs text-slate-700">
                           <div>
                             {formatDate(item.from_start_date)} &rarr;{' '}
@@ -867,8 +869,8 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
                         {parsedManifest.bookings.map((b) => {
                           const open = expandedBookingId === b.booking_id;
                           return (
-                            <>
-                              <tr key={b.booking_id} className="hover:bg-slate-50">
+                            <Fragment key={b.booking_id}>
+                              <tr className="hover:bg-slate-50">
                                 <td className="px-5 py-3 font-mono text-xs font-semibold text-slate-900">
                                   {b.booking_code}
                                 </td>
@@ -908,7 +910,7 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
                                 </td>
                               </tr>
                               {open && (
-                                <tr key={`${b.booking_id}-participants`} className="bg-slate-50">
+                                <tr className="bg-slate-50">
                                   <td colSpan={5} className="px-5 py-3">
                                     {b.participants.length === 0 ? (
                                       <p className="text-xs text-slate-500">
@@ -953,7 +955,7 @@ export function BookingsView({ role, onUnauthorized }: BookingsViewProps) {
                                   </td>
                                 </tr>
                               )}
-                            </>
+                            </Fragment>
                           );
                         })}
                       </tbody>
