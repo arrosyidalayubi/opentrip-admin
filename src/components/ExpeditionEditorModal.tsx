@@ -846,12 +846,15 @@ export function ExpeditionEditorModal({
                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
                       >
                         <option value="">-- belum ditentukan --</option>
-                        {guides.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.display_name}
-                            {g.nickname ? ` (${g.nickname})` : ''}
-                          </option>
-                        ))}
+                        {guides
+                          .filter((g) => g.is_active !== false || g.id === info.lead_guide_id)
+                          .map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.display_name}
+                              {g.nickname ? ` (${g.nickname})` : ''}
+                              {g.is_active === false ? ' [nonaktif]' : ''}
+                            </option>
+                          ))}
                       </select>
                     </div>
 

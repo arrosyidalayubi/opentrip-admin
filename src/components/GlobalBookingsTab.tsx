@@ -3,6 +3,17 @@ import { apiRequest, buildUploadUrl } from '../lib/api';
 import { formatIdr } from '../lib/format';
 import type { ExpeditionOption } from './SchedulesTab';
 
+type BookingStatus =
+  | 'pending_payment'
+  | 'confirmed'
+  | 'active'
+  | 'completed'
+  | 'expired'
+  | 'cancelled'
+  | 'refunded';
+
+type SimaksiStatus = 'awaiting_payment' | 'submitted' | 'verified' | 'rejected';
+
 interface BookingRow {
   id: string;
   booking_code: string;
@@ -13,6 +24,7 @@ interface BookingRow {
   participant_count: number;
   status: string;
   simaksi_status?: string | null;
+  currency?: string;
   total_amount_idr: number;
   refund_amount_idr?: number | null;
   buyer_name?: string | null;
@@ -22,49 +34,52 @@ interface BookingRow {
   end_date?: string | null;
   certificate_number?: string | null;
   certificate_issued_at?: string | null;
-  certificate_r2_key?: string | null;
+  certificate_pdf_r2_key?: string | null;
   created_at?: string | null;
+  updated_at?: string | null;
   checked_in_at?: string | null;
   cancelled_at?: string | null;
 }
 
 interface ParticipantRow {
   id?: string;
-  full_name?: string;
-  name?: string;
-  nik?: string;
-  phone?: string;
-  emergency_contact?: string;
-  emergency_phone?: string;
-  blood_type?: string;
+  full_name: string;
+  id_type?: 'ktp' | 'passport' | string;
+  id_number_last4?: string | null;
+  phone_e164?: string | null;
+  emergency_contact_name?: string | null;
+  emergency_contact_phone_e164?: string | null;
 }
 
 interface GearRentalRow {
   id?: string;
-  gear_name?: string;
-  name?: string;
-  quantity?: number;
-  qty?: number;
-  unit_price_idr?: number;
-  subtotal_idr?: number;
+  gear_id?: string;
+  gear_name?: string | null;
+  spec_label?: string | null;
+  quantity: number;
+  unit_price_idr: number;
+  subtotal_idr: number;
+  status?: string | null;
 }
 
 interface PaymentOrderRow {
-  id?: string;
-  provider?: string;
-  reference?: string;
-  order_code?: string;
-  status?: string;
-  amount_idr?: number;
+  id: string;
+  order_type?: string | null;
+  provider?: string | null;
+  provider_ref?: string | null;
+  method?: string | null;
+  status?: string | null;
+  amount_idr: number;
   paid_at?: string | null;
+  expires_at?: string | null;
   created_at?: string | null;
 }
 
 interface CertificateInfo {
+  id?: string;
   certificate_number?: string | null;
   issued_at?: string | null;
-  r2_key?: string | null;
-  file_key?: string | null;
+  pdf_r2_key?: string | null;
 }
 
 interface NormalizedBookingDetail {
@@ -93,25 +108,55 @@ interface Props {
 
 const PAGE_LIMIT = 20;
 
-const BOOKING_STATUSES = [
+const BOOKING_STATUSES: { value: BookingStatus; label: string }[] = [
   { value: 'pending_payment', label: 'Menunggu Bayar' },
-  { value: 'paid', label: 'Lunas' },
-  { value: 'checked_in', label: 'Check-in' },
+  { value: 'confirmed', label: 'Terkonfirmasi' },
+  { value: 'active', label: 'Aktif (Check-in)' },
   { value: 'completed', label: 'Selesai' },
-  { value: 'cancelled', label: 'Dibatalkan' },
   { value: 'expired', label: 'Kedaluwarsa' },
+  { value: 'cancelled', label: 'Dibatalkan' },
   { value: 'refunded', label: 'Refund' },
-] as const;
+];
+
+const SIMAKSI_STATUSES: { value: SimaksiStatus; label: string }[] = [
+  { value: 'awaiting_payment', label: 'Menunggu Bayar' },
+  { value: 'submitted', label: 'Diajukan' },
+  { value: 'verified', label: 'Terverifikasi' },
+  { value: 'rejected', label: 'Ditolak' },
+];
 
 const STATUS_BADGE: Record<string, string> = {
   pending_payment: 'border-amber-200 bg-amber-50 text-amber-700',
-  paid: 'border-sky-200 bg-sky-50 text-sky-700',
-  checked_in: 'border-indigo-200 bg-indigo-50 text-indigo-700',
+  confirmed: 'border-sky-200 bg-sky-50 text-sky-700',
+  active: 'border-indigo-200 bg-indigo-50 text-indigo-700',
   completed: 'border-emerald-200 bg-emerald-50 text-emerald-700',
-  cancelled: 'border-rose-200 bg-rose-50 text-rose-700',
   expired: 'border-slate-300 bg-slate-100 text-slate-600',
+  cancelled: 'border-rose-200 bg-rose-50 text-rose-700',
   refunded: 'border-purple-200 bg-purple-50 text-purple-700',
 };
+
+const SIMAKSI_BADGE: Record<string, string> = {
+  awaiting_payment: 'border-slate-200 bg-slate-50 text-slate-600',
+  submitted: 'border-amber-200 bg-amber-50 text-amber-700',
+  verified: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  rejected: 'border-rose-200 bg-rose-50 text-rose-700',
+};
+
+const GEAR_STATUS_BADGE: Record<string, string> = {
+  reserved: 'bg-amber-50 text-amber-700',
+  confirmed: 'bg-sky-50 text-sky-700',
+  picked_up: 'bg-indigo-50 text-indigo-700',
+  returned: 'bg-emerald-50 text-emerald-700',
+  released: 'bg-slate-100 text-slate-600',
+};
+
+const BOOKING_LABEL: Record<string, string> = Object.fromEntries(
+  BOOKING_STATUSES.map((s) => [s.value, s.label])
+);
+
+const SIMAKSI_LABEL: Record<string, string> = Object.fromEntries(
+  SIMAKSI_STATUSES.map((s) => [s.value, s.label])
+);
 
 function isUnauthorizedError(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && (err as { status?: number }).status === 401);
@@ -130,16 +175,8 @@ function parseBookingsResponse(res: unknown): { rows: BookingRow[]; total: numbe
   if (Array.isArray(res)) return { rows: res as BookingRow[], total: null };
   if (res && typeof res === 'object') {
     const obj = res as Record<string, unknown>;
-    const list =
-      (Array.isArray(obj.items) && (obj.items as BookingRow[])) ||
-      (Array.isArray(obj.bookings) && (obj.bookings as BookingRow[])) ||
-      (Array.isArray(obj.rows) && (obj.rows as BookingRow[])) ||
-      [];
-    const metaTotal =
-      obj.meta && typeof obj.meta === 'object' && typeof (obj.meta as { total?: unknown }).total === 'number'
-        ? (obj.meta as { total: number }).total
-        : null;
-    const total = typeof obj.total === 'number' ? obj.total : metaTotal;
+    const list = Array.isArray(obj.items) ? (obj.items as BookingRow[]) : [];
+    const total = typeof obj.total === 'number' ? obj.total : null;
     return { rows: list, total };
   }
   return { rows: [], total: 0 };
@@ -147,29 +184,47 @@ function parseBookingsResponse(res: unknown): { rows: BookingRow[]; total: numbe
 
 function normalizeBookingDetail(res: unknown): NormalizedBookingDetail {
   const obj = (res && typeof res === 'object' ? res : {}) as Record<string, unknown>;
-  const booking = (obj.booking && typeof obj.booking === 'object' ? obj.booking : obj) as NormalizedBookingDetail['booking'];
-  const participants = Array.isArray(obj.participants) ? (obj.participants as ParticipantRow[]) : [];
-  const gearRentals = Array.isArray(obj.gear_rentals) ? (obj.gear_rentals as GearRentalRow[]) : [];
-  const paymentOrders = Array.isArray(obj.payment_orders) ? (obj.payment_orders as PaymentOrderRow[]) : [];
+  const booking = (
+    obj.booking && typeof obj.booking === 'object' ? obj.booking : obj
+  ) as NormalizedBookingDetail['booking'];
+  const participants = Array.isArray(obj.participants)
+    ? (obj.participants as ParticipantRow[])
+    : [];
+  const gearRentals = Array.isArray(obj.gear_rentals)
+    ? (obj.gear_rentals as GearRentalRow[])
+    : [];
+  const paymentOrders = Array.isArray(obj.payment_orders)
+    ? (obj.payment_orders as PaymentOrderRow[])
+    : [];
   const certificate =
     obj.certificate && typeof obj.certificate === 'object'
       ? (obj.certificate as CertificateInfo)
-      : booking.certificate_number || booking.certificate_r2_key
+      : booking.certificate_number || booking.certificate_pdf_r2_key
         ? {
             certificate_number: booking.certificate_number,
             issued_at: booking.certificate_issued_at,
-            r2_key: booking.certificate_r2_key,
+            pdf_r2_key: booking.certificate_pdf_r2_key,
           }
         : null;
 
-  return { booking, participants, gear_rentals: gearRentals, payment_orders: paymentOrders, certificate };
+  return {
+    booking,
+    participants,
+    gear_rentals: gearRentals,
+    payment_orders: paymentOrders,
+    certificate,
+  };
 }
 
 function formatDateId(value?: string | null): string {
   if (!value) return '-';
   const date = new Date(value.length === 10 ? `${value}T00:00:00` : value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+  return date.toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
 }
 
 function formatDateTimeId(value?: string | null): string {
@@ -187,7 +242,13 @@ function formatDateTimeId(value?: string | null): string {
 }
 
 function canCompleteStatus(status: string): boolean {
-  return status === 'paid' || status === 'checked_in';
+  return status === 'confirmed' || status === 'active';
+}
+
+function formatIdType(idType?: string | null, last4?: string | null): string {
+  if (!idType && !last4) return '-';
+  const label = idType ? idType.toUpperCase() : 'ID';
+  return last4 ? `${label} ****${last4}` : label;
 }
 
 export function GlobalBookingsTab({ isAdmin, expeditions, onUnauthorized }: Props) {
@@ -201,8 +262,14 @@ export function GlobalBookingsTab({ isAdmin, expeditions, onUnauthorized }: Prop
 
   const [qInput, setQInput] = useState('');
   const [statusInput, setStatusInput] = useState('');
+  const [simaksiInput, setSimaksiInput] = useState('');
   const [expInput, setExpInput] = useState('');
-  const [applied, setApplied] = useState({ q: '', status: '', expedition_id: '' });
+  const [applied, setApplied] = useState({
+    q: '',
+    status: '',
+    simaksi_status: '',
+    expedition_id: '',
+  });
 
   const [completeBusyId, setCompleteBusyId] = useState<string | null>(null);
   const [detailBookingId, setDetailBookingId] = useState<string | null>(null);
@@ -214,6 +281,7 @@ export function GlobalBookingsTab({ isAdmin, expeditions, onUnauthorized }: Prop
     params.set('offset', String(offset));
     if (applied.q) params.set('q', applied.q);
     if (applied.status) params.set('status', applied.status);
+    if (applied.simaksi_status) params.set('simaksi_status', applied.simaksi_status);
     if (applied.expedition_id) params.set('expedition_id', applied.expedition_id);
 
     apiRequest<unknown>(`/admin/bookings?${params.toString()}`)
@@ -252,18 +320,24 @@ export function GlobalBookingsTab({ isAdmin, expeditions, onUnauthorized }: Prop
     setLoading(true);
     setError(null);
     setOffset(0);
-    setApplied({ q: qInput.trim(), status: statusInput, expedition_id: expInput });
+    setApplied({
+      q: qInput.trim(),
+      status: statusInput,
+      simaksi_status: simaksiInput,
+      expedition_id: expInput,
+    });
   }
 
   function handleReset() {
     setBanner(null);
     setQInput('');
     setStatusInput('');
+    setSimaksiInput('');
     setExpInput('');
     setLoading(true);
     setError(null);
     setOffset(0);
-    setApplied({ q: '', status: '', expedition_id: '' });
+    setApplied({ q: '', status: '', simaksi_status: '', expedition_id: '' });
   }
 
   async function handleQuickComplete(row: BookingRow) {
@@ -309,7 +383,7 @@ export function GlobalBookingsTab({ isAdmin, expeditions, onUnauthorized }: Prop
         </div>
 
         <div className="w-44">
-          <label className="mb-1 block text-xs font-medium text-slate-600">Status</label>
+          <label className="mb-1 block text-xs font-medium text-slate-600">Status Booking</label>
           <select
             value={statusInput}
             onChange={(e) => setStatusInput(e.target.value)}
@@ -317,6 +391,22 @@ export function GlobalBookingsTab({ isAdmin, expeditions, onUnauthorized }: Prop
           >
             <option value="">Semua status</option>
             {BOOKING_STATUSES.map((s) => (
+              <option key={s.value} value={s.value}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="w-44">
+          <label className="mb-1 block text-xs font-medium text-slate-600">Status SIMAKSI</label>
+          <select
+            value={simaksiInput}
+            onChange={(e) => setSimaksiInput(e.target.value)}
+            className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+          >
+            <option value="">Semua SIMAKSI</option>
+            {SIMAKSI_STATUSES.map((s) => (
               <option key={s.value} value={s.value}>
                 {s.label}
               </option>
@@ -380,13 +470,13 @@ export function GlobalBookingsTab({ isAdmin, expeditions, onUnauthorized }: Prop
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
         <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-          <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-600">
+          <thead className="bg-slate-50 text-xs font-semibold tracking-wide text-slate-600 uppercase">
             <tr>
               <th className="px-4 py-3">Kode</th>
               <th className="px-4 py-3">Pemesan</th>
-              <th className="px-4 py-3">Ekspedisi & Jadwal</th>
+              <th className="px-4 py-3">Ekspedisi &amp; Jadwal</th>
               <th className="px-4 py-3">Total</th>
-              <th className="px-4 py-3">Status</th>
+              <th className="px-4 py-3">Status &amp; SIMAKSI</th>
               <th className="px-4 py-3">Sertifikat</th>
               <th className="px-4 py-3 text-right">Aksi</th>
             </tr>
@@ -408,6 +498,9 @@ export function GlobalBookingsTab({ isAdmin, expeditions, onUnauthorized }: Prop
               rows.map((row) => {
                 const badgeClass =
                   STATUS_BADGE[row.status] ?? 'border-slate-300 bg-slate-100 text-slate-700';
+                const simaksiClass =
+                  (row.simaksi_status && SIMAKSI_BADGE[row.simaksi_status]) ||
+                  'border-slate-200 bg-slate-50 text-slate-600';
                 return (
                   <tr key={row.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3 whitespace-nowrap">
@@ -421,24 +514,39 @@ export function GlobalBookingsTab({ isAdmin, expeditions, onUnauthorized }: Prop
                     <td className="px-4 py-3">
                       <div className="font-medium text-slate-900">{row.buyer_name || '-'}</div>
                       <div className="text-xs text-slate-500">{row.buyer_email || '-'}</div>
-                      {row.buyer_phone && <div className="text-xs text-slate-500">{row.buyer_phone}</div>}
+                      {row.buyer_phone && (
+                        <div className="text-xs text-slate-500">{row.buyer_phone}</div>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-medium text-slate-800">{row.expedition_title || '-'}</div>
                       <div className="text-xs text-slate-500">
-                        {formatDateId(row.start_date)} • {row.participant_count} peserta
+                        {formatDateId(row.start_date)} &bull; {row.participant_count} peserta
                       </div>
                     </td>
-                    <td className="px-4 py-3 whitespace-nowrap font-medium text-slate-900">
-                      {formatIdr(row.total_amount_idr)}
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <div className="font-medium text-slate-900">
+                        {formatIdr(row.total_amount_idr)}
+                      </div>
+                      {(row.refund_amount_idr ?? 0) > 0 && (
+                        <div className="text-[11px] text-purple-700">
+                          Refund: {formatIdr(row.refund_amount_idr ?? 0)}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
-                      <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium ${badgeClass}`}>
-                        {row.status}
+                      <span
+                        className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-medium ${badgeClass}`}
+                      >
+                        {BOOKING_LABEL[row.status] ?? row.status}
                       </span>
                       {row.simaksi_status && (
-                        <div className="mt-1 text-[11px] text-slate-500">
-                          SIMAKSI: {row.simaksi_status}
+                        <div className="mt-1">
+                          <span
+                            className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-medium ${simaksiClass}`}
+                          >
+                            SIMAKSI: {SIMAKSI_LABEL[row.simaksi_status] ?? row.simaksi_status}
+                          </span>
                         </div>
                       )}
                     </td>
@@ -555,6 +663,9 @@ function BookingDetailModal({
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [completing, setCompleting] = useState(false);
 
+  const [draftSimaksi, setDraftSimaksi] = useState<SimaksiStatus>('awaiting_payment');
+  const [savingSimaksi, setSavingSimaksi] = useState(false);
+
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -568,7 +679,12 @@ function BookingDetailModal({
     apiRequest<unknown>(`/admin/bookings/${encodeURIComponent(bookingId)}`)
       .then((res) => {
         if (!active) return;
-        setDetail(normalizeBookingDetail(res));
+        const normalized = normalizeBookingDetail(res);
+        setDetail(normalized);
+        const s = normalized.booking.simaksi_status;
+        if (s === 'awaiting_payment' || s === 'submitted' || s === 'verified' || s === 'rejected') {
+          setDraftSimaksi(s);
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -589,7 +705,9 @@ function BookingDetailModal({
 
   async function handleComplete() {
     if (!detail) return;
-    if (!window.confirm(`Tandai booking ${detail.booking.booking_code} sebagai Selesai Trip?`)) return;
+    if (!window.confirm(`Tandai booking ${detail.booking.booking_code} sebagai Selesai Trip?`)) {
+      return;
+    }
 
     setActionError(null);
     setActionSuccess(null);
@@ -610,6 +728,35 @@ function BookingDetailModal({
       setActionError(getErrorMessage(err, 'Gagal menyelesaikan trip.'));
     } finally {
       setCompleting(false);
+    }
+  }
+
+  async function handleSaveSimaksi(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!detail) return;
+
+    setActionError(null);
+    setActionSuccess(null);
+    setSavingSimaksi(true);
+    try {
+      await apiRequest(`/admin/bookings/${encodeURIComponent(bookingId)}/simaksi`, {
+        method: 'PATCH',
+        body: JSON.stringify({ simaksi_status: draftSimaksi }),
+      });
+      setActionSuccess(
+        `Status SIMAKSI diubah ke ${SIMAKSI_LABEL[draftSimaksi] ?? draftSimaksi}.`
+      );
+      setLoadError(null);
+      setRefreshKey((k) => k + 1);
+      onUpdated();
+    } catch (err) {
+      if (isUnauthorizedError(err)) {
+        onUnauthorized();
+        return;
+      }
+      setActionError(getErrorMessage(err, 'Gagal mengubah status SIMAKSI.'));
+    } finally {
+      setSavingSimaksi(false);
     }
   }
 
@@ -658,7 +805,7 @@ function BookingDetailModal({
     }
   }
 
-  const certKey = detail?.certificate?.r2_key || detail?.certificate?.file_key || null;
+  const certKey = detail?.certificate?.pdf_r2_key || null;
   const certUrl = certKey ? buildUploadUrl(certKey) : null;
 
   return (
@@ -671,7 +818,9 @@ function BookingDetailModal({
             </h3>
             {detail && (
               <p className="text-sm text-slate-500">
-                {detail.booking.expedition_title || '-'} • {formatDateId(detail.booking.start_date)}
+                {detail.booking.expedition_title || '-'} &bull;{' '}
+                {formatDateId(detail.booking.start_date)} &rarr;{' '}
+                {formatDateId(detail.booking.end_date)}
               </p>
             )}
           </div>
@@ -708,13 +857,15 @@ function BookingDetailModal({
           <div className="space-y-5">
             <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm sm:grid-cols-2">
               <div>
-                <div className="text-xs font-medium uppercase text-slate-500">Pemesan</div>
-                <div className="mt-1 font-medium text-slate-900">{detail.booking.buyer_name || '-'}</div>
+                <div className="text-xs font-medium text-slate-500 uppercase">Pemesan</div>
+                <div className="mt-1 font-medium text-slate-900">
+                  {detail.booking.buyer_name || '-'}
+                </div>
                 <div className="text-xs text-slate-600">{detail.booking.buyer_email || '-'}</div>
                 <div className="text-xs text-slate-600">{detail.booking.buyer_phone || '-'}</div>
               </div>
               <div>
-                <div className="text-xs font-medium uppercase text-slate-500">Ringkasan Biaya</div>
+                <div className="text-xs font-medium text-slate-500 uppercase">Ringkasan Biaya</div>
                 <div className="mt-1 space-y-0.5 text-xs text-slate-700">
                   <div>Trip: {formatIdr(detail.booking.trip_subtotal_idr ?? 0)}</div>
                   <div>Sewa Gear: {formatIdr(detail.booking.gear_rental_subtotal_idr ?? 0)}</div>
@@ -722,33 +873,90 @@ function BookingDetailModal({
                   <div className="font-semibold text-slate-900">
                     Total: {formatIdr(detail.booking.total_amount_idr)}
                   </div>
+                  {(detail.booking.refund_amount_idr ?? 0) > 0 && (
+                    <div className="font-medium text-purple-700">
+                      Refund: {formatIdr(detail.booking.refund_amount_idr ?? 0)}
+                    </div>
+                  )}
                 </div>
               </div>
               <div>
-                <div className="text-xs font-medium uppercase text-slate-500">Operasional</div>
-                <div className="mt-1 text-xs text-slate-700">
-                  Status: <span className="font-semibold">{detail.booking.status}</span>
-                </div>
-                <div className="text-xs text-slate-700">
-                  Meeting Point: {detail.booking.meeting_point || '-'}
-                </div>
-                <div className="text-xs text-slate-700">
-                  Briefing: {formatDateTimeId(detail.booking.briefing_at)}
+                <div className="text-xs font-medium text-slate-500 uppercase">Operasional</div>
+                <div className="mt-1 space-y-0.5 text-xs text-slate-700">
+                  <div>
+                    Status:{' '}
+                    <span className="font-semibold">
+                      {BOOKING_LABEL[detail.booking.status] ?? detail.booking.status}
+                    </span>
+                  </div>
+                  <div>Meeting Point: {detail.booking.meeting_point || '-'}</div>
+                  <div>Briefing: {formatDateTimeId(detail.booking.briefing_at)}</div>
+                  <div>Check-in: {formatDateTimeId(detail.booking.checked_in_at)}</div>
+                  <div>
+                    Checklist Konfirmasi: {formatDateTimeId(detail.booking.checklist_confirmed_at)}
+                  </div>
                 </div>
               </div>
-              <div className="flex flex-col items-start justify-end gap-2 sm:items-end">
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-slate-500 uppercase">
+                  Waiver &amp; Pembatalan
+                </div>
+                <div className="space-y-0.5 text-xs text-slate-700">
+                  <div>Waiver: {detail.booking.waiver_version || '-'}</div>
+                  <div>Disetujui: {formatDateTimeId(detail.booking.waiver_accepted_at)}</div>
+                  {detail.booking.cancelled_at && (
+                    <div className="text-rose-700">
+                      Dibatalkan: {formatDateTimeId(detail.booking.cancelled_at)}
+                      {detail.booking.cancellation_reason
+                        ? ` (${detail.booking.cancellation_reason})`
+                        : ''}
+                    </div>
+                  )}
+                </div>
                 {isAdmin && canCompleteStatus(detail.booking.status) && (
                   <button
                     type="button"
                     disabled={completing}
                     onClick={handleComplete}
-                    className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                    className="rounded-md bg-emerald-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                   >
                     {completing ? 'Memproses...' : 'Tandai Selesai Trip'}
                   </button>
                 )}
               </div>
             </div>
+
+            {isAdmin && (
+              <form
+                onSubmit={handleSaveSimaksi}
+                className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-slate-200 p-4"
+              >
+                <div className="min-w-52 flex-1">
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Status SIMAKSI
+                  </label>
+                  <select
+                    value={draftSimaksi}
+                    disabled={savingSimaksi}
+                    onChange={(e) => setDraftSimaksi(e.target.value as SimaksiStatus)}
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                  >
+                    {SIMAKSI_STATUSES.map((s) => (
+                      <option key={s.value} value={s.value}>
+                        {s.label} ({s.value})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingSimaksi || draftSimaksi === detail.booking.simaksi_status}
+                  className="rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
+                >
+                  {savingSimaksi ? 'Menyimpan...' : 'Simpan SIMAKSI'}
+                </button>
+              </form>
+            )}
 
             <div className="rounded-lg border border-slate-200 p-4">
               <div className="mb-2 flex items-center justify-between">
@@ -771,22 +979,32 @@ function BookingDetailModal({
               </div>
 
               {isAdmin && (
-                <form onSubmit={handleUploadCertificate} className="flex flex-wrap items-center gap-3">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="application/pdf,.pdf"
-                    onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
-                    className="block flex-1 text-xs text-slate-600 file:mr-3 file:rounded-md file:border file:border-slate-300 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-medium hover:file:bg-slate-50"
-                  />
-                  <button
-                    type="submit"
-                    disabled={uploadingPdf || !pdfFile}
-                    className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                <>
+                  {detail.booking.status !== 'completed' && (
+                    <p className="mb-2 text-[11px] text-amber-700">
+                      Catatan: sertifikat idealnya diupload setelah status trip Selesai.
+                    </p>
+                  )}
+                  <form
+                    onSubmit={handleUploadCertificate}
+                    className="flex flex-wrap items-center gap-3"
                   >
-                    {uploadingPdf ? 'Uploading...' : 'Upload Sertifikat'}
-                  </button>
-                </form>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      onChange={(e) => setPdfFile(e.target.files?.[0] ?? null)}
+                      className="block flex-1 text-xs text-slate-600 file:mr-3 file:rounded-md file:border file:border-slate-300 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-medium hover:file:bg-slate-50"
+                    />
+                    <button
+                      type="submit"
+                      disabled={uploadingPdf || !pdfFile}
+                      className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      {uploadingPdf ? 'Uploading...' : 'Upload Sertifikat'}
+                    </button>
+                  </form>
+                </>
               )}
             </div>
 
@@ -802,7 +1020,7 @@ function BookingDetailModal({
                     <thead className="bg-slate-50 text-left text-slate-600">
                       <tr>
                         <th className="px-3 py-2">Nama</th>
-                        <th className="px-3 py-2">NIK</th>
+                        <th className="px-3 py-2">Identitas</th>
                         <th className="px-3 py-2">HP</th>
                         <th className="px-3 py-2">Kontak Darurat</th>
                       </tr>
@@ -811,12 +1029,27 @@ function BookingDetailModal({
                       {detail.participants.map((p, idx) => (
                         <tr key={p.id ?? idx}>
                           <td className="px-3 py-2 font-medium text-slate-900">
-                            {p.full_name || p.name || '-'}
+                            {p.full_name || '-'}
                           </td>
-                          <td className="px-3 py-2 text-slate-600">{p.nik || '-'}</td>
-                          <td className="px-3 py-2 text-slate-600">{p.phone || '-'}</td>
+                          <td className="px-3 py-2 font-mono text-slate-600">
+                            {formatIdType(p.id_type, p.id_number_last4)}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-slate-600">
+                            {p.phone_e164 || '-'}
+                          </td>
                           <td className="px-3 py-2 text-slate-600">
-                            {p.emergency_contact || p.emergency_phone || '-'}
+                            {p.emergency_contact_name || p.emergency_contact_phone_e164 ? (
+                              <>
+                                <div>{p.emergency_contact_name || '-'}</div>
+                                {p.emergency_contact_phone_e164 && (
+                                  <div className="font-mono text-[11px] text-slate-500">
+                                    {p.emergency_contact_phone_e164}
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              '-'
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -837,16 +1070,34 @@ function BookingDetailModal({
                       <tr>
                         <th className="px-3 py-2">Gear</th>
                         <th className="px-3 py-2">Qty</th>
-                        <th className="px-3 py-2">Subtotal</th>
+                        <th className="px-3 py-2">Status</th>
+                        <th className="px-3 py-2 text-right">Subtotal</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {detail.gear_rentals.map((g, idx) => (
                         <tr key={g.id ?? idx}>
-                          <td className="px-3 py-2 text-slate-900">{g.gear_name || g.name || '-'}</td>
-                          <td className="px-3 py-2 text-slate-700">{g.quantity ?? g.qty ?? 1}</td>
-                          <td className="px-3 py-2 font-medium text-slate-900">
-                            {formatIdr(g.subtotal_idr ?? (g.unit_price_idr ?? 0) * (g.quantity ?? g.qty ?? 1))}
+                          <td className="px-3 py-2">
+                            <div className="font-medium text-slate-900">
+                              {g.gear_name || g.gear_id || '-'}
+                            </div>
+                            {g.spec_label && (
+                              <div className="text-[11px] text-slate-500">{g.spec_label}</div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-slate-700">{g.quantity}</td>
+                          <td className="px-3 py-2">
+                            <span
+                              className={`inline-flex rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                                (g.status && GEAR_STATUS_BADGE[g.status]) ||
+                                'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {g.status || '-'}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-right font-medium text-slate-900">
+                            {formatIdr(g.subtotal_idr ?? g.unit_price_idr * g.quantity)}
                           </td>
                         </tr>
                       ))}
@@ -866,21 +1117,39 @@ function BookingDetailModal({
                     <thead className="bg-slate-50 text-left text-slate-600">
                       <tr>
                         <th className="px-3 py-2">Referensi</th>
+                        <th className="px-3 py-2">Jenis &amp; Kanal</th>
                         <th className="px-3 py-2">Nominal</th>
                         <th className="px-3 py-2">Status</th>
                         <th className="px-3 py-2">Waktu</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {detail.payment_orders.map((po, idx) => (
-                        <tr key={po.id ?? idx}>
+                      {detail.payment_orders.map((po) => (
+                        <tr key={po.id}>
                           <td className="px-3 py-2 font-mono text-slate-800">
-                            {po.reference || po.order_code || po.id || '-'}
+                            {po.provider_ref || po.id}
                           </td>
-                          <td className="px-3 py-2 text-slate-900">{formatIdr(po.amount_idr ?? 0)}</td>
+                          <td className="px-3 py-2 text-slate-600">
+                            <div>{po.order_type || '-'}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {[po.provider, po.method].filter(Boolean).join(' • ') || '-'}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 font-medium text-slate-900">
+                            {formatIdr(po.amount_idr)}
+                          </td>
                           <td className="px-3 py-2 text-slate-700">{po.status || '-'}</td>
                           <td className="px-3 py-2 text-slate-600">
-                            {formatDateTimeId(po.paid_at || po.created_at)}
+                            <div>
+                              {po.paid_at
+                                ? `Bayar: ${formatDateTimeId(po.paid_at)}`
+                                : formatDateTimeId(po.created_at)}
+                            </div>
+                            {!po.paid_at && po.expires_at && (
+                              <div className="text-[11px] text-slate-500">
+                                Exp: {formatDateTimeId(po.expires_at)}
+                              </div>
+                            )}
                           </td>
                         </tr>
                       ))}
